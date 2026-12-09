@@ -1,6 +1,6 @@
 # Quick Stash
 
-Current version: 1.5.0
+Current version: 1.5.1
 
 Requires POE2Fixer 364 or newer.
 

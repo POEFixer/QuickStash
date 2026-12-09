@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1
+
+- Built with the current plugin SDK headers (desktop 396: the Well of Souls offers; desktop 395: merchant tab listings and item granted skills). Nothing changes in what the plugin does.
+
 ## 1.5.0
 
 - TAKE now takes exactly the items the game outlines: it reads the game's own result of the Highlight Items search, so item level, rarity, properties (Quality, Armour, Energy Shield...), requirements and the game's filters (`ilvl:80`, `tier:15`, `loc:3,5`) all work, in your game's language. New setting "Take exactly what the game outlines" (on by default); the "How it works" card shows whether the game's highlight or Quick Stash's own search decided.

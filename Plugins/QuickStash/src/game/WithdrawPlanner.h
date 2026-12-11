@@ -35,12 +35,14 @@ inline constexpr int    kMaxNameReadsPerPass = 200;
 inline constexpr int    kMaxModReadsPerPass  = 120;
 inline constexpr size_t kItemTextCacheMax    = 4000;
 
-// Waystone "final from map" stats that carry no mod line of their own.
-inline constexpr int kAggItemRarity           = 8206;
-inline constexpr int kAggPackSize             = 8207;
-inline constexpr int kAggMonsterRarity        = 8208;
-inline constexpr int kAggMonsterEffectiveness = 8209;
-inline constexpr int kAggWaystoneDropChance   = 8210;
+// Waystone "final from map" stats that carry no mod line of their own: runtime stat ids
+// (Stats.dat row + 1) of the Ids AggregatedStatId names. They move with every patch: re-derive
+// each by its Id. PoE2 1.0 (11.12.2026 unpack): rows 8101..8105 (8205..8209 on 25.11.2026).
+inline constexpr int kAggItemRarity           = 8102;
+inline constexpr int kAggPackSize             = 8103;
+inline constexpr int kAggMonsterRarity        = 8104;
+inline constexpr int kAggMonsterEffectiveness = 8105;
+inline constexpr int kAggWaystoneDropChance   = 8106;
 
 const char* AggregatedLabel(int key);
 

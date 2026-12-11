@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.2
+
+- Path of Exile 2 1.0: the item classes are regenerated from the 1.0 game data (Tower Shields, Targes and Crest Shields replace Shields; Coins are new).
+- Path of Exile 2 1.0: the waystone totals (item rarity, pack size, monster rarity, monster effectiveness, waystone drop chance) read the game's 1.0 stats.
+
 ## 1.5.1
 
 - Built with the current plugin SDK headers (desktop 396: the Well of Souls offers; desktop 395: merchant tab listings and item granted skills). Nothing changes in what the plugin does.

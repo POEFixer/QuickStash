@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3
+
+- Path of Exile 2 patch 1.0.1: the waystone totals (item rarity, pack size, monster rarity, monster effectiveness, waystone drop chance) are searched by their right names again. After the patch each value was found under another total's name.
+- The item types the patch added have their item class, so a search for a class finds them.
+
 ## 1.5.2
 
 - Path of Exile 2 1.0: the item classes are regenerated from the 1.0 game data (Tower Shields, Targes and Crest Shields replace Shields; Coins are new).

@@ -92,6 +92,7 @@ void GameHighlightReader::Reset() {
     m_episodeItems.clear();
     m_episodeStart = {};
     m_failedWalks = 0;
+    m_layoutProved = false;
     m_gaveUp = false;
     m_gaveUpWhy.clear();
 }
@@ -105,6 +106,15 @@ int GameHighlightReader::ReadState(const PluginSDK::Context* ctx, uintptr_t elem
     uint8_t state = 0xFF;
     if (!ctx->Memory.Read(element + m_layout.matchState, &state, sizeof(state))) return -1;
     return state;
+}
+
+// The game builds an item's search text when it judges the item, so a judged element holds one. That
+// ties the state byte to a second place of the layout: after a game patch that moved the state, a
+// byte that merely reads 0..2 is not taken for it. Size and capacity only: the text can be long.
+bool GameHighlightReader::HasSearchText(const PluginSDK::Context* ctx, uintptr_t element) const {
+    uint64_t text[2] = {};   // std::wstring: size at +0x10, capacity at +0x18
+    if (!ctx->Memory.Read(element + m_layout.searchText + 0x10, text, sizeof(text))) return false;
+    return text[0] > 0 && text[0] <= text[1] && text[1] < 65536;
 }
 
 void GameHighlightReader::Discover(const PluginSDK::Context* ctx, const std::vector<uintptr_t>& sortedItems) {
@@ -162,6 +172,7 @@ GameHighlightResult GameHighlightReader::Read(const PluginSDK::Context* ctx, con
         m_episodeItems = sorted;
         m_episodeStart = now;
         m_failedWalks = 0;
+        m_layoutProved = false;
         m_gaveUp = false;
         m_gaveUpWhy.clear();
         m_settle.Reset();
@@ -198,6 +209,7 @@ GameHighlightResult GameHighlightReader::Read(const PluginSDK::Context* ctx, con
     std::vector<std::pair<uintptr_t, int>> signature;
     signature.reserve(sorted.size());
     bool stale = false;
+    std::vector<uintptr_t> judged;   // a few elements with a verdict
     for (const uintptr_t item : sorted) {
         GameItemStates st;
         st.item = item;
@@ -207,6 +219,8 @@ GameHighlightResult GameHighlightReader::Read(const PluginSDK::Context* ctx, con
                 const int s = ReadState(ctx, element, item);
                 if (s == -2) { stale = true; continue; }   // hidden, or no longer this item's element
                 st.states.push_back(s);
+                if (!m_layoutProved && s > 0 && judged.size() < static_cast<size_t>(kProofElements))
+                    judged.push_back(element);
             }
         }
         if (!st.states.empty()) ++r.itemsWithElement;
@@ -249,6 +263,11 @@ GameHighlightResult GameHighlightReader::Read(const PluginSDK::Context* ctx, con
         r.verdict = GameVerdict::Pending;
         r.why = why;
         return r;
+    }
+    if (!m_layoutProved) {
+        for (const uintptr_t element : judged)
+            if (!HasSearchText(ctx, element)) return giveUp("a judged item has no search text where this version expects it");
+        m_layoutProved = true;
     }
     if (!m_settle.Settled(filter, signature, now)) {
         r.verdict = GameVerdict::Pending;

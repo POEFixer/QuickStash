@@ -7,6 +7,7 @@
 #include "TextMatch.h"
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace QuickStashGame {
@@ -102,9 +103,93 @@ const FoldedTables& Tables() {
 
 constexpr int   kMaxVisited   = 6000;
 constexpr int   kMaxDepth     = 32;
-constexpr size_t kMaxTextBytes = 128;
+constexpr size_t kLongTextBytes = 128;    // from here on only one-line texts count (a search may be this long)
+constexpr size_t kMaxTextBytes  = 4096;   // above the longest text the host hands over (1000 UTF-16 units)
+constexpr int   kPanelLevels  = 2;        // the remembered panel is at least this far above the label
 constexpr float kRowMaxDx     = 450.0f;  // search text sits within this distance right of the label
 constexpr float kRowMaxDy     = 20.0f;
+
+// One walk over visible UI elements: every element looked at with the one it was reached from.
+struct UiWalk {
+    struct Node {
+        uintptr_t element = 0;
+        int       parent = -1;   // index in `nodes`; -1 = where the walk began
+    };
+    std::vector<Node>   nodes;
+    std::vector<UiText> texts;
+
+    std::vector<int> PathTo(int node) const {   // from the start of the walk down to `node`
+        std::vector<int> path;
+        for (int n = node; n >= 0; n = nodes[static_cast<size_t>(n)].parent) path.push_back(n);
+        std::reverse(path.begin(), path.end());
+        return path;
+    }
+};
+
+// Tooltips and descriptions are the other long texts, and they have line breaks: leaving them out
+// spares their screen positions.
+bool MayBeSearchText(const std::string& t) {
+    if (t.empty() || t.size() >= kMaxTextBytes) return false;
+    return t.size() < kLongTextBytes || t.find('\n') == std::string::npos;
+}
+
+// The texts below `start`, an element `startDepth` levels below the game UI's root.
+UiWalk WalkUi(const PluginSDK::Context* ctx, uintptr_t start, int startDepth, size_t maxTexts) {
+    struct Open {
+        uintptr_t element;
+        int       depth;
+        int       parent;
+    };
+    UiWalk walk;
+    if (!ctx || !start) return walk;
+    std::vector<Open> stack;
+    stack.reserve(256);
+    stack.push_back(Open{start, startDepth, -1});
+    while (!stack.empty() && walk.nodes.size() < static_cast<size_t>(kMaxVisited) && walk.texts.size() < maxTexts) {
+        const Open at = stack.back();
+        stack.pop_back();
+        const int node = static_cast<int>(walk.nodes.size());
+        walk.nodes.push_back(UiWalk::Node{at.element, at.parent});
+        if (at.depth > kMaxDepth) continue;
+        if (!ctx->Ui.IsVisible(at.element)) continue;
+        // GetStringId would return the same localized string: one read per element is enough.
+        std::string t = ctx->Ui.GetText(at.element);
+        if (MayBeSearchText(t)) {
+            float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+            if (ctx->Ui.ComputeScreenRect(at.element, x, y, w, h))
+                walk.texts.push_back(UiText{std::move(t), x, y, node});
+        }
+        for (const uintptr_t c : ctx->Ui.GetChildren(at.element))
+            if (c) stack.push_back(Open{c, at.depth + 1, node});
+    }
+    return walk;
+}
+
+// The game's own label in the game language the host knows ("" on an older host).
+HostAnchor ReadHostAnchor(const PluginSDK::Context* ctx) {
+    const PluginSDK::GameLanguageInfo info = ctx->Lang.GameLanguage();
+    return MakeHostAnchor(ctx->Lang.GameString("StashPanelSearchLabel"),
+                          info.known ? GameLanguageFromCsdName(info.csdName) : GameLanguage::Auto);
+}
+
+// The way from the root to the smallest panel that holds the label and every text used beside it,
+// kPanelLevels above the label at least. Empty when that is the root itself.
+std::vector<uintptr_t> PanelPath(const UiWalk& walk, const std::vector<int>& usedNodes) {
+    if (usedNodes.empty()) return {};
+    const std::vector<int> label = walk.PathTo(usedNodes.front());
+    size_t common = label.size() > static_cast<size_t>(kPanelLevels) ? label.size() - kPanelLevels : 0;
+    for (const int used : usedNodes) {
+        const std::vector<int> path = walk.PathTo(used);
+        size_t same = 0;
+        while (same < path.size() && same < common && path[same] == label[same]) ++same;
+        common = same;
+    }
+    if (common < 2) return {};
+    std::vector<uintptr_t> out;
+    out.reserve(common);
+    for (size_t i = 0; i < common; ++i) out.push_back(walk.nodes[static_cast<size_t>(label[i])].element);
+    return out;
+}
 
 } // namespace
 
@@ -142,8 +227,9 @@ bool IsPlaceholderText(const std::string& raw) {
     return false;
 }
 
-PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor& host) {
+PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor& host, std::vector<int>* usedNodes) {
     PoeHighlight r;
+    if (usedNodes) usedNodes->clear();
     const UiText* anchor = nullptr;
     for (const auto& e : texts) {
         const int lang = MatchHighlightAnchor(e.text, host);
@@ -167,6 +253,7 @@ PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor&
     r.found = true;
     r.x = anchor->x;
     r.y = anchor->y;
+    if (usedNodes) usedNodes->push_back(anchor->node);
 
     const UiText* value = nullptr;
     bool placeholderFound = false;
@@ -179,6 +266,7 @@ PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor&
         float dy = e.y - anchor->y;
         if (dy < 0.0f) dy = -dy;
         if (dx <= 0.0f || dx > kRowMaxDx || dy > kRowMaxDy) continue;
+        if (usedNodes) usedNodes->push_back(e.node);
         if (IsPlaceholderText(e.text)) {
             placeholderFound = true;
             continue;
@@ -193,49 +281,43 @@ PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor&
 }
 
 std::vector<UiText> CollectUiTexts(const PluginSDK::Context* ctx, size_t maxTexts, int* visitedOut) {
-    std::vector<UiText> texts;
-    int visited = 0;
-    if (ctx) {
-        const uintptr_t root = ctx->Ui.GetGameUiRoot();
-        if (root) {
-            std::vector<std::pair<uintptr_t, int>> stack;
-            stack.reserve(256);
-            stack.emplace_back(root, 0);
-            while (!stack.empty() && visited < kMaxVisited && texts.size() < maxTexts) {
-                const auto [addr, depth] = stack.back();
-                stack.pop_back();
-                ++visited;
-                if (!addr || depth > kMaxDepth) continue;
-                if (!ctx->Ui.IsVisible(addr)) continue;
-                // GetText and GetStringId return the same localized string on
-                // this host, so one read per element is enough.
-                std::string t = ctx->Ui.GetText(addr);
-                if (!t.empty() && t.size() < kMaxTextBytes) {
-                    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
-                    if (ctx->Ui.ComputeScreenRect(addr, x, y, w, h))
-                        texts.push_back(UiText{std::move(t), x, y});
-                }
-                for (const uintptr_t c : ctx->Ui.GetChildren(addr))
-                    if (c) stack.emplace_back(c, depth + 1);
-            }
-        }
-    }
-    if (visitedOut) *visitedOut = visited;
-    return texts;
+    UiWalk walk = WalkUi(ctx, ctx ? ctx->Ui.GetGameUiRoot() : 0, 0, maxTexts);
+    if (visitedOut) *visitedOut = static_cast<int>(walk.nodes.size());
+    return std::move(walk.texts);
 }
 
 PoeHighlight ReadPoeHighlight(const PluginSDK::Context* ctx) {
+    return HighlightReader().Read(ctx, HighlightReader::Clock::now());
+}
+
+PoeHighlight HighlightReader::Read(const PluginSDK::Context* ctx, Clock::time_point now) {
+    if (!ctx) return {};
+    const HostAnchor host = ReadHostAnchor(ctx);
+    const uintptr_t root = ctx->Ui.GetGameUiRoot();
     int visited = 0;
-    const std::vector<UiText> texts = CollectUiTexts(ctx, static_cast<size_t>(kMaxVisited), &visited);
-    // The game's own label in the game language the host knows ("" on an older host).
-    HostAnchor host;
-    if (ctx) {
-        const PluginSDK::GameLanguageInfo info = ctx->Lang.GameLanguage();
-        host = MakeHostAnchor(ctx->Lang.GameString("StashPanelSearchLabel"),
-                              info.known ? GameLanguageFromCsdName(info.csdName) : GameLanguage::Auto);
+
+    if (!m_path.empty() && m_path.front() == root &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - m_fullWalkAt).count() < kFullWalkMs) {
+        // The panel counts only while everything above it is visible: a closed one keeps its texts.
+        bool shown = true;
+        for (size_t i = 0; shown && i + 1 < m_path.size(); ++i, ++visited) shown = ctx->Ui.IsVisible(m_path[i]);
+        if (shown) {
+            const UiWalk walk = WalkUi(ctx, m_path.back(), static_cast<int>(m_path.size()) - 1,
+                                       static_cast<size_t>(kMaxVisited));
+            visited += static_cast<int>(walk.nodes.size());
+            PoeHighlight r = SelectHighlight(walk.texts, host);
+            r.nodesVisited = visited;
+            if (r.found) return r;
+        }
     }
-    PoeHighlight r = SelectHighlight(texts, host);
+
+    const UiWalk walk = WalkUi(ctx, root, 0, static_cast<size_t>(kMaxVisited));
+    visited += static_cast<int>(walk.nodes.size());
+    std::vector<int> used;
+    PoeHighlight r = SelectHighlight(walk.texts, host, &used);
     r.nodesVisited = visited;
+    m_path = r.found ? PanelPath(walk, used) : std::vector<uintptr_t>();
+    m_fullWalkAt = now;
     return r;
 }
 

@@ -114,6 +114,7 @@
     <ClInclude Include="src\game\Languages.h" />
     <ClInclude Include="src\game\PanelDetector.h" />
     <ClInclude Include="src\game\PoeHighlight.h" />
+    <ClInclude Include="src\game\RunRules.h" />
     <ClInclude Include="src\game\Scanner.h" />
     <ClInclude Include="src\game\TextMatch.h" />
     <ClInclude Include="src\game\TransferPlanner.h" />

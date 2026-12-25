@@ -7,6 +7,8 @@
 
 #include "Languages.h"
 
+#include <chrono>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -24,7 +26,6 @@ struct HostAnchor {
     GameLanguage language = GameLanguage::Auto;   // the host's game language
 };
 
-// The host's label for ReadPoeHighlight: `label` folded, `language` kept.
 HostAnchor MakeHostAnchor(const std::string& label, GameLanguage language);
 
 // The language of a localized "Highlight Items" label, or -1 when `raw` is
@@ -38,6 +39,7 @@ struct UiText {
     std::string text;
     float x = 0.0f;
     float y = 0.0f;
+    int   node = -1;   // the element's place in the walk that found it (HighlightReader)
 };
 
 struct PoeHighlight {
@@ -52,11 +54,32 @@ struct PoeHighlight {
 // Chooses the label and the search text among the visible UI texts. The text
 // nearest to the right of the label on its row is the search; several
 // different texts there, or text plus the empty-box hint, leave the result
-// not found (TAKE then stays hidden rather than guessing).
-PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor& host = {});
+// not found (TAKE then stays hidden rather than guessing). `usedNodes`: UiText::node
+// of the label (first), the search text and the hints.
+PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor& host = {},
+                             std::vector<int>* usedNodes = nullptr);
 
 // Walks the visible game UI (at most 6000 elements) and applies SelectHighlight.
 PoeHighlight ReadPoeHighlight(const PluginSDK::Context* ctx);
+
+// ReadPoeHighlight for a caller that asks several times a second. Once the box is found it keeps
+// the way to the panel around it (never a text or a text element), and the next reads walk only
+// that panel: what is typed, the empty box's hint and a second text beside it are seen at once, a
+// box somewhere else as soon as the panel is hidden or no longer holds a readable box, and the
+// whole UI is looked at again every kFullWalkMs. One instance per thread; Reset() on an area
+// change and when the stash closes.
+class HighlightReader {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr int kFullWalkMs = 2000;
+
+    PoeHighlight Read(const PluginSDK::Context* ctx, Clock::time_point now);
+    void Reset() { m_path.clear(); }
+
+private:
+    std::vector<uintptr_t> m_path;     // the game UI's root ... the panel; empty = walk everything
+    Clock::time_point m_fullWalkAt{};
+};
 
 // The texts ReadPoeHighlight looks at (diagnostics), at most `maxTexts`.
 std::vector<UiText> CollectUiTexts(const PluginSDK::Context* ctx, size_t maxTexts, int* visited = nullptr);

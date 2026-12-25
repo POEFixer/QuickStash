@@ -32,7 +32,6 @@ inline constexpr int kDefaultPostClickDelayMs = 50;
 inline constexpr int kDefaultCursorSettleMs   = 20;
 inline constexpr int kDefaultCompletionHoldMs = 125;
 
-// What Settings::Load found.
 enum class LoadResult {
     Loaded,      // the file was read and applied
     Missing,     // no file yet (first start): defaults
@@ -44,17 +43,14 @@ struct Settings {
     // Backpack cells whose items Transfer leaves in the bag ([row][column]).
     std::array<std::array<bool, kGridCols>, kGridRows> ignoredCells{};
 
-    // Click timing.
     int  clickDelayMs     = kDefaultClickDelayMs;
     int  postClickDelayMs = kDefaultPostClickDelayMs;
     int  cursorSettleMs   = kDefaultCursorSettleMs;
     int  completionHoldMs = kDefaultCompletionHoldMs;
 
-    // Safety.
     bool cancelOnRightClick = true;
     bool verifyPanelsOpen   = true;
 
-    // Take from stash.
     bool showTakeButton  = true;
     bool readMods        = true;
     bool useGameHighlight = true;   // TAKE follows the game's own highlight result when readable
@@ -62,7 +58,6 @@ struct Settings {
     int  modLanguage     = 0;   // QuickStashGame::GameLanguage (0 = automatic)
     std::array<float, 4> highlightColor{0.35f, 0.78f, 1.0f, 0.92f};
 
-    // Overlay buttons.
     float buttonOffsetX   = 0.0f;
     float buttonOffsetY   = 0.0f;
     int   overlayScalePct = 100;
@@ -114,8 +109,7 @@ struct Settings {
 
     float OverlayScale() const { return static_cast<float>(overlayScalePct) / 100.0f; }
 
-    // Clamps every value into its range (a hand-edited file cannot push a
-    // value outside what the UI offers).
+    // Clamps every value into the range the UI offers (the file may be hand-edited).
     void Sanitize();
 
     // The JSON text Save() writes (stable key order, 2-space indent).
@@ -130,18 +124,19 @@ struct Settings {
         return pluginDir / "config" / "settings.json";
     }
 
-    // Reads config/settings.json; a missing or broken file keeps the defaults.
-    // A file that exists but cannot be read or parsed is copied to
-    // settings.json.corrupt (when it can be copied) and is not overwritten by
-    // Save() until a setting differs from the defaults it fell back to.
+    // Reads config/settings.json; a missing or broken file keeps the defaults. Save() leaves a file
+    // that exists but could not be read or parsed alone until a setting differs from those defaults.
+    // One that is no JSON is copied to settings.json.corrupt here.
     LoadResult Load(const std::filesystem::path& pluginDir);
 
-    // Writes config/settings.json atomically (temporary file + replace) when
-    // its content differs from the last load or save. Never throws.
+    // Writes config/settings.json atomically (temporary file + replace) when its content differs from
+    // the last load or save. A file Load() could not read may be fine by now, so it is renamed to
+    // settings.json.unreadable first; while that fails nothing is written. Never throws.
     bool Save(const std::filesystem::path& pluginDir) const;
 
 private:
     mutable std::string m_lastWritten;
+    mutable bool m_fileUnread = false;   // Load() found a file it could not read
 };
 
 } // namespace QuickStashConfig

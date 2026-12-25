@@ -29,8 +29,7 @@ namespace I18n = PluginSDK::I18n;
 
 std::string Num(int v) { return std::to_string(v); }
 
-// Marks where a slider's own number goes in a translated text (a TrF argument); NumberFormat
-// turns the first mark into the conversion (TextUtil.h).
+// The TrF argument for a slider's own number (NumberFormat, TextUtil.h).
 constexpr const char* kValue = kNumberMark;
 
 // Quiet buttons laid out left to right, wrapping to a new line when the row is
@@ -92,16 +91,16 @@ void DrawSectionHowTo(const QuickStashGame::ScanSnapshot* live, bool transferRun
     ImGui::TextUnformatted(!active ? I18n::Tr("howto_waiting") :
                            bagOpen ? I18n::Tr("howto_inventory_open") : I18n::Tr("howto_inventory_closed"));
     if (bagOpen) {
-        StatusDot(live->stashOpen);
-        if (live->stashOpen) {
+        StatusDot(live->stash.open);
+        if (live->stash.open) {
             const std::string count = Num(live->stashItemCount);
-            ImGui::TextUnformatted((live->stashIsGuild ? I18n::TrF("howto_guild_tab_open", { { "count", count } })
+            ImGui::TextUnformatted((live->stash.isGuild ? I18n::TrF("howto_guild_tab_open", { { "count", count } })
                                                        : I18n::TrF("howto_storage_tab_open", { { "count", count } }))
                                        .c_str());
         } else {
             ImGui::TextUnformatted(I18n::Tr("howto_no_storage"));
         }
-        if (live->stashOpen && live->takeScanned) {
+        if (live->stash.open && live->takeScanned) {
             StatusDot(live->highlightFound);
             if (live->highlightFound) {
                 std::string line = I18n::TrF("howto_take_would_grab",
@@ -174,14 +173,13 @@ bool DrawSectionTake(Settings& s) {
         const char* languageLabel = I18n::Tr("take_mod_language");
         const char* colourLabel = I18n::Tr("take_outline_colour");
         const LabelColumn col({languageLabel, colourLabel});
-        ImGui::BeginDisabled(!s.readMods);
+        // Also with "Search item mods too" off: it words the class, rarity and item level lines too.
         col.Row(languageLabel);
         const char* languages[QuickStashGame::kGameLanguageCount];
         for (int i = 0; i < QuickStashGame::kGameLanguageCount; ++i)
             languages[i] = I18n::Tr(QuickStashGame::GameLanguageLabelKey(i));
         changed |= Combo("###qsModLanguage", s.modLanguage, languages, QuickStashGame::kGameLanguageCount);
         Tip(I18n::Tr("take_mod_language_tip"));
-        ImGui::EndDisabled();
 
         changed |= Check(I18n::Tr("take_outline"), "qsHighlights", &s.showHighlights, I18n::Tr("take_outline_tip"));
         ImGui::BeginDisabled(!s.showHighlights);

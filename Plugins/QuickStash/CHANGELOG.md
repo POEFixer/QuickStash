@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.4
+
+- A run stops when you leave the area or the game, when the inventory closes and when POEFixer itself uses the mouse. Letting go of Ctrl or moving the mouse no longer makes it click a neighbouring slot.
+- TAKE pressed right after a tab switch no longer clicks the places of the old tab.
+- Long search texts no longer hide TAKE, and regular expressions work in every game language.
+- TAKE's own search notices items you have crafted or replaced.
+- "Mod text language" is now "Search text language" and can be changed at any time.
+- A settings file that was locked at the start is not lost.
+
 ## 1.5.3
 
 - Path of Exile 2 patch 1.0.1: the waystone totals (item rarity, pack size, monster rarity, monster effectiveness, waystone drop chance) are searched by their right names again. After the patch each value was found under another total's name.

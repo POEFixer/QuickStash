@@ -10,6 +10,7 @@
 
 #include "Settings.h"
 #include "game/PanelDetector.h"
+#include "game/RunRules.h"
 #include "game/Scanner.h"
 #include "game/TransferPlanner.h"
 #include "game/TransferState.h"
@@ -32,7 +33,7 @@
 POEFIXER_PLUGIN_INFO(
     "QuickStash",
     "Quick Stash",
-    "1.5.3",
+    "1.5.4",
     "Omer Faruk ARPA, POEFixer",
     "One-click Transfer from your backpack into the open stash, vendor or trade window, and TAKE from the stash by the game's own item search.")
 
@@ -49,9 +50,19 @@ constexpr long long kSnapshotMaxAgeMs   = 1000;  // older readings count as "not
 constexpr long long kTakeStartMaxAgeMs  = 500;   // TAKE starts only from a recent selection
 constexpr long long kBackpackFullMs     = 1500;  // TAKE stops after the bag stays full this long
 constexpr float     kTransferGapPx      = 16.0f; // gap between the Transfer button and the grid (at scale 1)
+constexpr auto      kLoadRetryEvery     = std::chrono::seconds(2);   // a settings file that could not be read
+constexpr int       kLoadRetries        = 15;
 
-long long AgeMs(const QuickStashGame::ScanSnapshot& s) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - s.at).count();
+constexpr const char* kTakeNotReady = "Quick Stash: TAKE ignored (the selection is being refreshed, click again)";
+
+long long MsSince(Clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count();
+}
+
+// The clock of TabReading::readAtMs (RunRules.h).
+uint64_t SteadyMs() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
 }
 
 // Binds the host's ImGui context. This DLL carries its own copy of Dear ImGui,
@@ -65,7 +76,7 @@ void BindImGui(void* context) {
 }
 
 bool Usable(const std::shared_ptr<const QuickStashGame::ScanSnapshot>& s, long long maxAgeMs = kSnapshotMaxAgeMs) {
-    return s && s->active && s->seq != 0 && AgeMs(*s) <= maxAgeMs;
+    return s && s->active && s->seq != 0 && MsSince(s->at) <= maxAgeMs;
 }
 
 } // namespace
@@ -121,11 +132,13 @@ public:
         if (!ctx()->ImGuiContext) return;
         BindImGui(ctx()->ImGuiContext);
         EnsureLoaded();
+        RetryUnreadSettings();
 
         std::shared_ptr<const QuickStashGame::ScanSnapshot> live;
         if (m_active) live = m_scanner.Latest();
         if (QuickStashUi::DrawSettingsTab(m_settings, m_ui, live.get(), m_transfer.IsRunning())) {
             m_dirty = true;
+            m_loadRetriesLeft = 0;   // the player's choice wins over a later read of the file
             PushOptions();
         }
         // Save once the edit ends (not on every frame of a slider drag).
@@ -172,32 +185,31 @@ public:
         }
         const PluginSDK::Inventory& bp = snap->backpack;
         const QuickStashOverlay::Metrics m = QuickStashOverlay::MakeMetrics(bp.Grid.CellSize, m_settings.OverlayScale());
-        const bool menuVisible = ctx()->Game.IsMenuVisible();
+        // No run beside the menu, and none while POEFixer's own automation drives the mouse.
+        const bool blocked = ctx()->Game.IsMenuVisible() || ctx()->Game.IsHostAutomationActive();
 
-        // Transfer button above the backpack.
         const int transferCount = QuickStashGame::CountTransferable(bp, m_settings);
         char transferCountText[16];
         std::snprintf(transferCountText, sizeof(transferCountText), "%d", transferCount);
         QuickStashOverlay::ButtonLook tlook;
         tlook.label = I18n::Tr("button_transfer");
         tlook.secondary = transferCountText;
-        tlook.enabled = !menuVisible && transferCount > 0;
+        tlook.enabled = !blocked && transferCount > 0;
         const ImVec2 tpos(bp.Grid.GridScreenX + m_settings.buttonOffsetX,
                           bp.Grid.GridScreenY - m.height - std::round(kTransferGapPx * m.scale) + m_settings.buttonOffsetY);
 
-        // TAKE button above the game's search box.
-        const bool showTake = m_settings.showTakeButton && snap->stashOpen && snap->takeScanned && snap->highlightFound;
+        const bool showTake = m_settings.showTakeButton && snap->stash.open && snap->takeScanned && snap->highlightFound;
         const int takeCount = static_cast<int>(snap->takeRects.size());
         const std::string takeLabel =
-            snap->stashIsGuild ? I18n::TrF("button_take_guild", { { "count", std::to_string(takeCount) } })
-                               : I18n::TrF("button_take", { { "count", std::to_string(takeCount) } });
+            snap->stash.isGuild ? I18n::TrF("button_take_guild", { { "count", std::to_string(takeCount) } })
+                                : I18n::TrF("button_take", { { "count", std::to_string(takeCount) } });
         char takeQty[24] = "";
         if (snap->takePending) std::snprintf(takeQty, sizeof(takeQty), "...");
         else if (takeCount > 0 && snap->takeQty != takeCount) std::snprintf(takeQty, sizeof(takeQty), "x%d", snap->takeQty);
         QuickStashOverlay::ButtonLook wlook;
         wlook.label = takeLabel.c_str();
         wlook.secondary = takeQty;
-        wlook.enabled = !menuVisible && takeCount > 0 && !snap->takePending;
+        wlook.enabled = !blocked && takeCount > 0 && !snap->takePending;
         const ImVec2 wpos(snap->highlightX, snap->highlightY - m.height - m.gap);
 
         if (showTake && m_settings.showHighlights)
@@ -233,7 +245,7 @@ public:
 
         if (transferActivated) {
             ReleaseOverlayInput();
-            if (m_transfer.Start(ctx(), m_settings, bp)) BeginRun(tpos, m);
+            if (m_transfer.Start(ctx(), m_settings, bp)) BeginRun(tpos, m, {});
         } else if (takeActivated) {
             ReleaseOverlayInput();
             StartTake(*snap, wpos, m);
@@ -245,12 +257,42 @@ private:
         if (m_loaded) return;
         const QuickStashConfig::LoadResult r = m_settings.Load(DirectoryPath());
         m_loaded = true;
-        if (r == QuickStashConfig::LoadResult::Unreadable)
-            ctx()->Log.Warn("Quick Stash: config/settings.json could not be read; defaults are used and the file is "
-                            "left alone until you change a setting (a copy was kept as settings.json.corrupt if possible).");
-        else if (r == QuickStashConfig::LoadResult::Unparsable)
-            ctx()->Log.Warn("Quick Stash: config/settings.json is damaged; defaults are used and the file is left "
-                            "alone until you change a setting (a copy was kept as settings.json.corrupt).");
+        if (r == QuickStashConfig::LoadResult::Unreadable) {
+            m_loadRetriesLeft = kLoadRetries;
+            m_loadRetryAt = Clock::now() + kLoadRetryEvery;
+            ctx()->Log.Warn("Quick Stash: config/settings.json could not be read; it is read again shortly. Until then "
+                            "defaults are used, and the file is left alone unless you change a setting.");
+        } else if (r == QuickStashConfig::LoadResult::Unparsable) {
+            WarnDamagedSettings();
+        }
+    }
+
+    void WarnDamagedSettings() {
+        ctx()->Log.Warn("Quick Stash: config/settings.json is damaged; defaults are used and the file is left "
+                        "alone until you change a setting (a copy was kept as settings.json.corrupt).");
+    }
+
+    // A settings file that was locked at the start (a backup, an antivirus scan) is read again a few
+    // times, as long as the player has changed nothing.
+    void RetryUnreadSettings() {
+        if (m_loadRetriesLeft <= 0) return;
+        const auto now = Clock::now();
+        if (now < m_loadRetryAt) return;
+        m_loadRetryAt = now + kLoadRetryEvery;
+        --m_loadRetriesLeft;
+        QuickStashConfig::Settings again;
+        const QuickStashConfig::LoadResult r = again.Load(DirectoryPath());
+        if (r == QuickStashConfig::LoadResult::Unreadable) {
+            if (m_loadRetriesLeft == 0)
+                ctx()->Log.Warn("Quick Stash: config/settings.json is still unreadable; it is replaced only if you "
+                                "change a setting (it is kept as settings.json.unreadable then).");
+            return;
+        }
+        m_loadRetriesLeft = 0;
+        m_settings = std::move(again);
+        PushOptions();
+        if (r == QuickStashConfig::LoadResult::Unparsable) WarnDamagedSettings();
+        else ctx()->Log.Info("Quick Stash: config/settings.json read on a later attempt");
     }
 
     void PushOptions() {
@@ -271,19 +313,24 @@ private:
 
     void StartTake(const QuickStashGame::ScanSnapshot& snap, ImVec2 pos, const QuickStashOverlay::Metrics& m) {
         if (snap.takeRects.empty() || snap.takePending) return;
-        if (AgeMs(snap) > kTakeStartMaxAgeMs) {
-            ctx()->Log.Info("Quick Stash: TAKE ignored (the selection is being refreshed, click again)");
+        if (MsSince(snap.at) > kTakeStartMaxAgeMs) {
+            ctx()->Log.Info(kTakeNotReady);
             return;
         }
         std::vector<QuickStashGame::ScreenPoint> points;
         points.reserve(snap.takeRects.size());
         for (const auto& r : snap.takeRects) points.push_back(QuickStashGame::RectCenter(r));
-        if (m_transfer.StartWithdraw(ctx(), m_settings, std::move(points), snap.stashId)) BeginRun(pos, m);
+        const bool confirmTab = m_settings.verifyPanelsOpen;
+        if (m_transfer.StartWithdraw(ctx(), m_settings, std::move(points), confirmTab))
+            BeginRun(pos, m, QuickStashGame::TakeTab{snap.stash.id, snap.stash.address, {}});
     }
 
-    void BeginRun(ImVec2 pos, const QuickStashOverlay::Metrics& m) {
+    void BeginRun(ImVec2 pos, const QuickStashOverlay::Metrics& m, const QuickStashGame::TakeTab& tab) {
         m_progressPos = pos;
         m_progressMetrics = m;
+        m_runArea = ctx()->Game.GetAreaChangeCounter();
+        m_takeTab = tab;
+        m_pressedAtMs = SteadyMs();
         m_stashMissStreak = 0;
         m_lastCheckedSeq = 0;
         m_fullSince = {};
@@ -291,18 +338,32 @@ private:
         m_capturePending = false;
         m_captureApplied = false;
         ctx()->Overlay.SetWantsOverlayInput(false);
-        m_scanner.SetTransferRunning(true);
-    }
-
-    void EndRun() {
-        m_scanner.SetTransferRunning(false);
-        m_scanner.Wake();
+        m_scanner.BeginRun(m_transfer.IsWithdrawMode(), m_transfer.IsHeldForTab());
     }
 
     void AbortRun(const char* why, bool restoreCursor) {
         if (why) ctx()->Log.Info(why);
         m_transfer.Abort(restoreCursor);
-        EndRun();
+        m_scanner.EndRun();
+    }
+
+    // Before the first click of a TAKE: is the tab its positions belong to still the open one? The
+    // clicks wait for a reading taken after the press. False when the run was stopped.
+    bool ConfirmTakeRun(const std::shared_ptr<const QuickStashGame::ScanSnapshot>& snap) {
+        const auto verdict = snap && snap->active
+                                 ? QuickStashGame::ConfirmTakeTab(m_takeTab, m_pressedAtMs, snap->stash)
+                                 : QuickStashGame::TabVerdict::Wait;
+        if (verdict == QuickStashGame::TabVerdict::Same) {
+            m_takeTab.guild = snap->stash.guild;
+            m_transfer.ReleaseHold();
+            m_scanner.TabConfirmed();
+            return true;
+        }
+        if (verdict == QuickStashGame::TabVerdict::Wait &&
+            static_cast<long long>(SteadyMs() - m_pressedAtMs) < QuickStashGame::kTakeConfirmMaxMs)
+            return true;
+        AbortRun(kTakeNotReady, true);
+        return false;
     }
 
     // TAKE-only checks on each new reading: stash closed or another tab, bag full.
@@ -310,7 +371,7 @@ private:
         if (snap.seq == m_lastCheckedSeq) return true;
         m_lastCheckedSeq = snap.seq;
         if (m_settings.verifyPanelsOpen) {
-            const bool same = snap.active && snap.stashOpen && snap.stashId == m_transfer.WithdrawStashId();
+            const bool same = snap.active && QuickStashGame::TakeTabStillOpen(m_takeTab, snap.stash);
             m_stashMissStreak = same ? 0 : m_stashMissStreak + 1;
             if (m_stashMissStreak >= 2) {
                 AbortRun("Quick Stash: TAKE stopped (stash closed or another tab opened)", true);
@@ -323,11 +384,11 @@ private:
                 m_fullSince = {};
                 m_fullStashCount = -1;
             } else if (m_fullSince.time_since_epoch().count() == 0 ||
-                       (snap.stashOpen && snap.stashItemCount < m_fullStashCount)) {
+                       (snap.stash.open && snap.stashItemCount < m_fullStashCount)) {
                 // Full, or still full but items keep leaving the tab (stacking): (re)start the clock.
                 m_fullSince = now;
-                m_fullStashCount = snap.stashOpen ? snap.stashItemCount : -1;
-            } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - m_fullSince).count() >= kBackpackFullMs) {
+                m_fullStashCount = snap.stash.open ? snap.stashItemCount : -1;
+            } else if (MsSince(m_fullSince) >= kBackpackFullMs) {
                 AbortRun("Quick Stash: TAKE stopped (backpack full)", true);
                 return false;
             }
@@ -335,25 +396,38 @@ private:
         return true;
     }
 
+    void TickRun() {
+        m_capturePending = false;
+        m_captureApplied = false;
+        ctx()->Overlay.SetWantsOverlayInput(false);
+
+        QuickStashGame::RunSurroundings around;
+        around.hostAutomation = ctx()->Game.IsHostAutomationActive();
+        around.foreground = ctx()->Game.IsForeground();
+        around.menuOpen = ctx()->Game.IsMenuVisible();
+        around.inGame = ctx()->Game.IsInGame();
+        around.areaChanged = ctx()->Game.GetAreaChangeCounter() != m_runArea;
+        if (const auto stop = QuickStashGame::StopFor(around); stop != QuickStashGame::RunStop::None) {
+            AbortRun(QuickStashGame::RunStopLog(stop), QuickStashGame::RestoresCursor(stop));
+            return;
+        }
+
+        const auto snap = m_scanner.Latest();
+        const bool usable = Usable(snap) && snap->hasBackpack;
+        if (m_transfer.IsHeldForTab()) {
+            if (!ConfirmTakeRun(snap)) return;
+        } else if (usable && m_transfer.IsWithdrawMode() && m_transfer.IsClicking() && !CheckTakeRun(*snap)) {
+            return;
+        }
+        m_transfer.Tick(ctx(), usable ? &snap->backpack : nullptr);
+        if (!m_transfer.IsRunning()) m_scanner.EndRun();
+    }
+
     void OnFrameTick() {
         if (!m_active) return;
+        RetryUnreadSettings();
         if (m_transfer.IsRunning()) {
-            m_capturePending = false;
-            m_captureApplied = false;
-            ctx()->Overlay.SetWantsOverlayInput(false);
-            if (!ctx()->Game.IsForeground()) {
-                AbortRun("Quick Stash: cancelled (game no longer in front)", false);
-                return;
-            }
-            if (ctx()->Game.IsMenuVisible()) {
-                AbortRun("Quick Stash: cancelled (POEFixer menu opened)", true);
-                return;
-            }
-            const auto snap = m_scanner.Latest();
-            const bool usable = Usable(snap) && snap->hasBackpack;
-            if (usable && m_transfer.IsWithdrawMode() && m_transfer.IsClicking() && !CheckTakeRun(*snap)) return;
-            m_transfer.Tick(ctx(), usable ? &snap->backpack : nullptr);
-            if (!m_transfer.IsRunning()) EndRun();
+            TickRun();
             return;
         }
 
@@ -375,6 +449,8 @@ private:
     bool m_loaded = false;
     bool m_dirty = false;
     bool m_active = false;
+    int m_loadRetriesLeft = 0;             // settings.json could not be read: tries left
+    Clock::time_point m_loadRetryAt{};
     QuickStashUi::SettingsUiState m_ui;
     QuickStashUi::DiagnosticsState m_diagnostics;
     QuickStashGame::Scanner m_scanner;
@@ -387,6 +463,9 @@ private:
     bool m_drewThisFrame = false;
     ImVec2 m_progressPos{};
     QuickStashOverlay::Metrics m_progressMetrics{};
+    uint64_t m_runArea = 0;                // the area the run started in
+    QuickStashGame::TakeTab m_takeTab;     // the tab a TAKE run clicks in
+    uint64_t m_pressedAtMs = 0;
     int m_stashMissStreak = 0;
     uint64_t m_lastCheckedSeq = 0;
     Clock::time_point m_fullSince{};

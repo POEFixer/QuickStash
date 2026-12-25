@@ -23,7 +23,9 @@ namespace PluginSDK { struct Context; }
 
 namespace QuickStashGame {
 
-// PoE2 0.5.5 (client of 18.11.2026): offsets inside a stash item element.
+// Offsets inside a stash item element, the same in four clients from 18.11.2026 (0.5.5) to 24.12.2026
+// (1.0.1). After a game patch run tools/plugin_private_offsets/check.py: it compares them with the
+// code of the new exe.
 struct GameHighlightLayout {
     uint32_t itemEntity = 0x4E0;  // the item's entity (pointer)
     uint32_t matchState = 0x624;  // uint8: 2 matched, 1 not matched, 0 not judged
@@ -33,7 +35,7 @@ struct GameHighlightLayout {
 enum class GameVerdict {
     Unavailable,  // not readable for this tab: use the plugin's own search
     Pending,      // readable, but the game has not judged every item for this text yet
-    Ready,        // every on-screen item judged, the same twice
+    Ready,        // every on-screen item judged
 };
 
 // One on-screen item: the match states of the elements that name it.
@@ -85,14 +87,15 @@ struct GameHighlightResult {
 // tab's items change or an element stops naming its item (Pending meanwhile). One instance per
 // thread. Within one episode (the same search text and on-screen items) it gives up on the game's
 // result for good (Unavailable until the text or the items change, no further walks) when two walks
-// leave an item without an element, two elements of one item disagree, a state is out of range, or
-// the game has not judged every item after kPendingTimeoutMs.
+// leave an item without an element, two elements of one item disagree, a state is out of range, a
+// judged element holds no search text, or the game has not judged every item after kPendingTimeoutMs.
 class GameHighlightReader {
 public:
     using Clock = std::chrono::steady_clock;
     static constexpr int kRediscoverMs     = 500;   // at most one UI walk this often
     static constexpr int kPendingTimeoutMs = 5000;
     static constexpr int kFailedWalks      = 2;
+    static constexpr int kProofElements    = 3;     // judged elements whose search text is looked at
 
     GameHighlightResult Read(const PluginSDK::Context* ctx, const std::vector<uintptr_t>& onScreenItems,
                              const std::string& filter, Clock::time_point now);
@@ -105,11 +108,10 @@ public:
     // Walks the UI now (diagnostics: no rate limit).
     void DiscoverNow(const PluginSDK::Context* ctx, const std::vector<uintptr_t>& items);
 
-    const GameHighlightLayout& Layout() const { return m_layout; }
-
 private:
     void Discover(const PluginSDK::Context* ctx, const std::vector<uintptr_t>& sortedItems);
     int ReadState(const PluginSDK::Context* ctx, uintptr_t element, uintptr_t item) const;
+    bool HasSearchText(const PluginSDK::Context* ctx, uintptr_t element) const;
 
     GameHighlightLayout m_layout;
     std::unordered_map<uintptr_t, std::vector<uintptr_t>> m_elements;   // item -> its elements
@@ -124,6 +126,7 @@ private:
     std::vector<uintptr_t> m_episodeItems;
     Clock::time_point m_episodeStart{};
     int  m_failedWalks = 0;
+    bool m_layoutProved = false;    // judged elements held their search text where the layout says
     bool m_gaveUp = false;
     std::string m_gaveUpWhy;
 };

@@ -1,5 +1,4 @@
-// Game client languages for mod text (names accepted by
-// InventoryService::FormatStatLocalized).
+// Game client languages of the item search (names accepted by InventoryService::FormatStatLocalized).
 //
 // Copyright (C) Omer Faruk ARPA and POEFixer contributors.
 // Licensed under the GNU General Public License v3.0 (see LICENSE).
@@ -99,8 +98,8 @@ inline const char* GameLanguageGameCode(GameLanguage lang) {
     }
 }
 
-// The language mod text is read in: the player's choice; Automatic takes the game language
-// the host knows (desktop 371+), else the one the search label's spelling shows (older hosts).
+// The language item text is searchable in besides English: the player's choice; Automatic takes the
+// game language the host knows (desktop 371+), else the one the search label's spelling shows.
 inline GameLanguage EffectiveGameLanguage(int setting, GameLanguage hostLanguage, GameLanguage labelLanguage) {
     if (setting > 0 && setting < kGameLanguageCount) return static_cast<GameLanguage>(setting);
     if (hostLanguage != GameLanguage::Auto) return hostLanguage;

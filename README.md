@@ -1,6 +1,6 @@
 # Quick Stash
 
-Current version: 1.5.3
+Current version: 1.5.4
 
 Requires POE2Fixer 364 or newer.
 
@@ -73,8 +73,13 @@ stops when you:
 - right-click (if "Right-click cancels" is on),
 - alt-tab or the game loses focus,
 - open the POEFixer menu,
-- close your inventory (and, for TAKE, close the stash or open another tab) when
-  "Stop when a panel closes" is on.
+- leave the area or the game,
+- close your inventory (at once with "Stop when a panel closes" on, else after about
+  a second),
+- close the stash or open another tab during a TAKE, when "Stop when a panel closes"
+  is on.
+
+It also stops when POEFixer itself uses the mouse (trade, Manual Buy, auto-stash).
 
 TAKE also stops by itself when your backpack stays full.
 
@@ -97,8 +102,9 @@ Turn off POEFixer's own auto-stash while you use this plugin: both use Ctrl+clic
   own highlight result. Off, or when the game's result cannot be read, Quick
   Stash's own search decides, with the options below.
 - *Search item mods too*: also match words in the items' mods.
-- *Mod text language*: mod lines are always searchable in English; pick your
-  game client's language to search its wording too. *Automatic* takes the game
+- *Search text language*: the item class, rarity, item level and mod lines are always
+  searchable in English; pick your game client's language to search its own wording of
+  them too. *Automatic* takes the game
   language POEFixer knows (an older POEFixer: the language of the search box
   label). In that language the search also finds the game's own word for
   Corrupted, the item class line and the waystone reward lines (Item Rarity,
@@ -140,7 +146,7 @@ earlier Quick Stash versions are read and kept.
   game patch can move it. Quick Stash then falls back to its own search by itself
   (the "How it works" card says so) until it is updated.
 - Its own search's item classes and line words come from the game data the plugin
-  version was built with, in English plus the *Mod text language*: a base type a
+  version was built with, in English plus the *Search text language*: a base type a
   later game patch adds is found by its name and mods until the plugin is updated.
 - Chat being open is not detected: close chat before a run (Ctrl+click in chat
   links the item instead of moving it).

@@ -8,7 +8,6 @@
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 
 #include <cstring>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -101,26 +100,6 @@ inline const PluginSDK::Inventory* FindOpenStashAny(const PluginSDK::Context* ct
         if (inv.Items.empty()) continue;
         if (!TabOnScreen(inv, displayW, displayH)) continue;
         if (!best || inv.Items.size() > best->Items.size()) best = &inv;
-    }
-    return best;
-}
-
-// Grid-only detection (diagnostics): the on-screen non-player grid with the
-// most items, ties broken by the larger grid.
-inline const PluginSDK::Inventory* FindOpenStashGrid(const PluginSDK::Context* ctx,
-                                                     const std::vector<PluginSDK::Inventory>& all,
-                                                     int mainInventoryId, float displayW, float displayH) {
-    if (!ctx) return nullptr;
-    const PluginSDK::Inventory* best = nullptr;
-    for (const auto& inv : all) {
-        if (inv.InventoryId == mainInventoryId) continue;
-        if (!IsGuildStashInventory(inv) && IsPlayerSlotName(ctx->Inventory.GetName(inv.InventoryId))) continue;
-        if (!GridOnScreen(inv, displayW, displayH)) continue;
-        if (!best) { best = &inv; continue; }
-        const long long invArea = static_cast<long long>(inv.TotalBoxesX) * inv.TotalBoxesY;
-        const long long bestArea = static_cast<long long>(best->TotalBoxesX) * best->TotalBoxesY;
-        if (inv.Items.size() > best->Items.size() || (inv.Items.size() == best->Items.size() && invArea > bestArea))
-            best = &inv;
     }
     return best;
 }

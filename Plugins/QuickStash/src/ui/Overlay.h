@@ -183,7 +183,7 @@ inline void DrawSelection(ImDrawList* dl, const std::vector<Rect>& rects, const 
         const ImVec2 p0(std::floor(r.x) + inset, std::floor(r.y) + inset);
         const ImVec2 p1(std::floor(r.x + r.w) - inset, std::floor(r.y + r.h) - inset);
         dl->AddRectFilled(p0, p1, fill, m.rounding);
-        dl->AddRect(p0, p1, stroke, m.rounding, t);  // stroked inside the box
+        dl->AddRect(p0, p1, stroke, m.rounding, t);
     }
 }
 
@@ -203,7 +203,7 @@ inline void DrawProgress(ImDrawList* dl, ImVec2 pos, const Metrics& m, const cha
     const ImVec2 p1(pos.x + w, pos.y + h);
     dl->AddRectFilled(pos, p1, kPanel, m.rounding);
     const float stroke = std::max(1.0f, std::round(m.scale));
-    dl->AddRect(pos, p1, kFrame, m.rounding, stroke);  // stroked inside the panel
+    dl->AddRect(pos, p1, kFrame, m.rounding, stroke);
     PluginUi::TextOutlined(dl, nullptr, m.textPx, ImVec2(pos.x + m.padX, pos.y + m.padY), kText, line);
     if (hint) PluginUi::TextOutlined(dl, nullptr, m.textPx, ImVec2(p1.x - m.padX - hs.x, pos.y + m.padY), kTextDim, hint);
     const float bx0 = pos.x + m.padX, bx1 = p1.x - m.padX;

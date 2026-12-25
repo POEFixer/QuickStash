@@ -1,83 +1,96 @@
+// The mouse and keyboard calls of a run (SendInput: the game ignores posted messages).
+//
+// Copyright (C) Omer Faruk ARPA and POEFixer contributors.
+// Licensed under the GNU General Public License v3.0 (see LICENSE).
 #pragma once
 
 #include <Windows.h>
 
+#include <chrono>
+
 namespace QuickStashInput {
 
-inline void MoveCursorScreen(int x, int y) {
-    const int vsX = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    const int vsY = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    int vsW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    int vsH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    if (vsW <= 0) vsW = 1;
-    if (vsH <= 0) vsH = 1;
+// The virtual desktop: every monitor together, in screen pixels.
+struct VirtualScreen {
+    int x = 0;
+    int y = 0;
+    int w = 1;
+    int h = 1;
+};
 
-    const LONG nx = static_cast<LONG>(
-        ((static_cast<long long>(x - vsX) * 65535) + (vsW - 1) / 2) / (vsW - 1 > 0 ? vsW - 1 : 1));
-    const LONG ny = static_cast<LONG>(
-        ((static_cast<long long>(y - vsY) * 65535) + (vsH - 1) / 2) / (vsH - 1 > 0 ? vsH - 1 : 1));
-
-    INPUT in{};
-    in.type = INPUT_MOUSE;
-    in.mi.dx = nx;
-    in.mi.dy = ny;
-    in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    SendInput(1, &in, sizeof(INPUT));
+// A screen pixel in SendInput's absolute coordinates: 0..65535 over the whole virtual desktop.
+inline POINT ToAbsolute(int x, int y, const VirtualScreen& vs) {
+    const auto axis = [](int pixel, int origin, int size) {
+        const int span = size > 1 ? size - 1 : 1;
+        return static_cast<LONG>((static_cast<long long>(pixel - origin) * 65535 + span / 2) / span);
+    };
+    return POINT{axis(x, vs.x, vs.w), axis(y, vs.y, vs.h)};
 }
 
-inline bool ClientToScreenPoint(HWND gameWnd, int& x, int& y) {
-    if (!gameWnd || !IsWindow(gameWnd)) return false;
-    POINT pt{ x, y };
-    if (!ClientToScreen(gameWnd, &pt)) return false;
-    x = pt.x;
-    y = pt.y;
-    return true;
-}
+// What TransferState asks of the system. The tests run it with a recorded twin of this struct.
+struct Win32 {
+    static std::chrono::steady_clock::time_point Now() { return std::chrono::steady_clock::now(); }
 
-inline bool GetCursorScreen(int& x, int& y) {
-    POINT pt{};
-    if (!GetCursorPos(&pt))
-        return false;
-    x = pt.x;
-    y = pt.y;
-    return true;
-}
+    static bool WindowAlive(HWND wnd) { return wnd && IsWindow(wnd); }
 
-inline WORD CtrlScanCode() {
+    static bool ClientToScreenPoint(HWND gameWnd, int& x, int& y) {
+        if (!WindowAlive(gameWnd)) return false;
+        POINT pt{x, y};
+        if (!ClientToScreen(gameWnd, &pt)) return false;
+        x = pt.x;
+        y = pt.y;
+        return true;
+    }
 
-    static const WORD scan = static_cast<WORD>(MapVirtualKey(VK_CONTROL, MAPVK_VK_TO_VSC));
-    return scan;
-}
+    static bool GetCursorScreen(int& x, int& y) {
+        POINT pt{};
+        if (!GetCursorPos(&pt)) return false;
+        x = pt.x;
+        y = pt.y;
+        return true;
+    }
 
-inline void CtrlDown() {
-    INPUT in{};
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = VK_CONTROL;
-    in.ki.wScan = CtrlScanCode();
-    in.ki.dwFlags = KEYEVENTF_SCANCODE;
-    SendInput(1, &in, sizeof(INPUT));
-}
+    static void MoveCursorScreen(int x, int y) {
+        INPUT in = MouseAt(x, y, 0);
+        SendInput(1, &in, sizeof(INPUT));
+    }
 
-inline void CtrlUp() {
-    INPUT in{};
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = VK_CONTROL;
-    in.ki.wScan = CtrlScanCode();
-    in.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
-    SendInput(1, &in, sizeof(INPUT));
-}
+    // Press and release at (x, y). Both events carry the target, so a hand on the mouse between the
+    // earlier hover move and the click cannot send it to a neighbouring slot.
+    static void LeftClickAt(int x, int y) {
+        INPUT inputs[2] = {MouseAt(x, y, MOUSEEVENTF_LEFTDOWN), MouseAt(x, y, MOUSEEVENTF_LEFTUP)};
+        SendInput(2, inputs, sizeof(INPUT));
+    }
 
-inline void LeftClickAtCursor() {
-    INPUT inputs[2]{};
-    inputs[0].type = INPUT_MOUSE;
-    inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-    inputs[1].type = INPUT_MOUSE;
-    inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    SendInput(2, inputs, sizeof(INPUT));
-}
+    static void CtrlDown() { SendCtrl(0); }
+    static void CtrlUp() { SendCtrl(KEYEVENTF_KEYUP); }
 
-inline bool IsRightMouseDown() {
-    return (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-}
+    // Windows keeps one state per key: the player letting go of a Ctrl key clears a sent one too.
+    static bool IsCtrlDown() { return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0; }
+    static bool IsRightMouseDown() { return (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0; }
 
-}
+private:
+    static INPUT MouseAt(int x, int y, DWORD button) {
+        const VirtualScreen vs{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                               GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+        const POINT at = ToAbsolute(x, y, vs);
+        INPUT in{};
+        in.type = INPUT_MOUSE;
+        in.mi.dx = at.x;
+        in.mi.dy = at.y;
+        in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | button;
+        return in;
+    }
+
+    static void SendCtrl(DWORD flags) {
+        static const WORD scan = static_cast<WORD>(MapVirtualKey(VK_CONTROL, MAPVK_VK_TO_VSC));
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = VK_CONTROL;
+        in.ki.wScan = scan;
+        in.ki.dwFlags = KEYEVENTF_SCANCODE | flags;
+        SendInput(1, &in, sizeof(INPUT));
+    }
+};
+
+} // namespace QuickStashInput

@@ -9,6 +9,7 @@
 #include "GameHighlight.h"
 #include "Languages.h"
 #include "PoeHighlight.h"
+#include "RunRules.h"
 #include "TextMatch.h"
 #include "WithdrawPlanner.h"
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
@@ -34,9 +35,7 @@ struct ScanSnapshot {
     PluginSDK::Inventory backpack;
     int  backpackFreeCells = 0;
 
-    bool stashOpen = false;
-    bool stashIsGuild = false;
-    int  stashId = -1;
+    TabReading stash;                  // the open storage tab
     int  stashItemCount = 0;
 
     bool takeScanned = false;          // search box and selection read this pass
@@ -74,15 +73,23 @@ public:
     // Inputs from the render thread.
     void SetOptions(bool takeEnabled, bool readMods, int languageSetting, bool useGameHighlight);
     void SetDisplaySize(float w, float h);
-    void SetTransferRunning(bool running);
-    void Wake();
+
+    // A run began: nothing is searched for TAKE until EndRun. `take`: the snapshots also name the open
+    // guild tab. `confirmTab`: a host reading is asked for at once and snapshots come faster; from that
+    // request on they say when the host took the reading (TabReading::dated), until TabConfirmed().
+    void BeginRun(bool take, bool confirmTab);
+    void TabConfirmed();
+    void EndRun();
 
     uint32_t FaultCount() const { return m_faults.load(std::memory_order_relaxed); }
 
 private:
     void Run();
+    void Wake();
+    bool ScanDue(std::chrono::steady_clock::time_point at) const;
+    void RequestCpp();
     void PassCpp();
-    static int PassSeh(Scanner* self);
+    static int GuardedSeh(Scanner* self, void (Scanner::*step)());
     void Publish(std::shared_ptr<ScanSnapshot> snap);
     void PublishInactive();
 
@@ -100,8 +107,11 @@ private:
     std::atomic<bool>  m_useGameHighlight{true};
     std::atomic<float> m_displayW{0.0f};
     std::atomic<float> m_displayH{0.0f};
-    std::atomic<bool>  m_transferRunning{false};
+    enum class RunKind { None, Transfer, Take };
+    std::atomic<RunKind> m_run{RunKind::None};
+    std::atomic<uint32_t> m_confirmRun{0};   // the run that waits for its tab; 0 = none does
     std::atomic<uint32_t> m_faults{0};
+    uint32_t m_confirmRuns = 0;              // render thread: numbers the runs that wait for their tab
 
     // Worker-thread state.
     uint64_t m_seq = 0;
@@ -109,12 +119,19 @@ private:
     uint64_t m_lastAreaCounter = 0;
     ModLanguage m_modLanguage;       // the language the cached item texts were built in
     bool        m_modLanguageSet = false;
-    bool     m_lastPublishedActive = true;
     std::chrono::steady_clock::time_point m_lastScanRequest{};
+    bool     m_requested = false;           // RequestCpp asked the host for a reading
+    bool     m_guildOpen = false;           // the last pass saw a guild tab
+    // Set once per run, at its first request, and kept by the later ones: a host that needs longer for
+    // a reading than the time between two requests would never catch up with a moving time.
+    uint32_t m_askedForRun = 0;             // the run (m_confirmRun) the two below belong to
+    uint64_t m_guildAskedMs = 0;            // when m_guildBefore was read
+    GuildTab m_guildBefore;
     ItemTextCache m_textCache;
     SearchQuery   m_query;
     int           m_queryColumn = -2;       // the language column m_query's filters were built for
     GameHighlightReader m_gameHighlight;
+    HighlightReader m_highlight;
     PoeHighlight  m_lastHighlight;
     std::chrono::steady_clock::time_point m_lastHighlightAt{};
     bool          m_lastHighlightOk = false;

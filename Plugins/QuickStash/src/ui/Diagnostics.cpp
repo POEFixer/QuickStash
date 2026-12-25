@@ -133,6 +133,16 @@ void AppendField(std::string& r, const char* label, const std::string& value, si
     r += '\n';
 }
 
+// Whose result of the search TAKE's selection follows, and what keeps the game's from being it.
+std::string TakeSource(const QuickStashGame::ScanSnapshot* live) {
+    if (!live || !live->takeScanned || !live->highlightFound) return "nothing (no search box read)";
+    std::string s = live->takeFromGame ? "the game's highlight" : "Quick Stash's own search";
+    if (live->gameItemsOnScreen > 0)
+        s += ", " + Num(live->gameItemsWithElement) + " of " + Num(live->gameItemsOnScreen) + " items with an element";
+    if (!live->gameWhy.empty()) s += " (" + live->gameWhy + ")";
+    return s;
+}
+
 std::string BuildReport(const DiagCapture& c, const char* version) {
     std::string r;
     r.reserve(16384);
@@ -149,6 +159,7 @@ std::string BuildReport(const DiagCapture& c, const char* version) {
     r += "Open tab: " + (c.tabSummary.empty() ? std::string("none") : c.tabSummary) + "\n";
     r += "Game highlight elements: " + std::to_string(c.gameElements) + " of " + std::to_string(c.gameItemsOnScreen) +
          " items on screen\n";
+    r += "TAKE goes by: " + c.takeSource + "\n";
     const QuickStashGame::SearchFilters filters = QuickStashGame::MakeSearchFilters(c.filterColumn);
     const QuickStashGame::SearchQuery query(c.poe.filter, &filters);
     int nameHits = 0, modHits = 0;
@@ -187,10 +198,11 @@ std::string BuildReport(const DiagCapture& c, const char* version) {
 } // namespace
 
 DiagCapture CaptureDiagnostics(const PluginSDK::Context* ctx, const char* version, float displayW, float displayH,
-                               int languageSetting) {
+                               int languageSetting, const QuickStashGame::ScanSnapshot* live) {
     DiagCapture c;
     if (!ctx) return c;
     c.valid = true;
+    c.takeSource = TakeSource(live);
     c.displayW = displayW;
     c.displayH = displayH;
 
@@ -307,7 +319,7 @@ void DrawDiagnosticsCard(const PluginSDK::Context* ctx, DiagnosticsState& state,
         const PluginSDK::ScreenSize game = ctx->Game.GetScreenSize();
         const ImVec2 disp = (game.Width > 0.0f && game.Height > 0.0f) ? ImVec2(game.Width, game.Height)
                                                                      : ImGui::GetIO().DisplaySize;
-        state.capture = CaptureDiagnostics(ctx, version, disp.x, disp.y, languageSetting);
+        state.capture = CaptureDiagnostics(ctx, version, disp.x, disp.y, languageSetting, live);
         state.copy = DiagnosticsState::CopyStatus::None;
     }
     Tip(I18n::Tr("diag_capture_tip"));

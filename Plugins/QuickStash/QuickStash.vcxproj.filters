@@ -83,6 +83,9 @@
     <ClInclude Include="src\game\PoeHighlight.h">
       <Filter>src\game</Filter>
     </ClInclude>
+    <ClInclude Include="src\game\RunRules.h">
+      <Filter>src\game</Filter>
+    </ClInclude>
     <ClInclude Include="src\game\Scanner.h">
       <Filter>src\game</Filter>
     </ClInclude>

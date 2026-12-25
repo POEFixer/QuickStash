@@ -20,6 +20,8 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr int kScanRequestMs     = 150;  // a fresh host inventory read at most this often
+constexpr int kScanAnswerMs      = 40;   // the host's own thread answers a request within about this long
+constexpr int kConfirmDelayMs    = 20;   // pass interval while a TAKE run waits for its tab
 constexpr int kOpenPanelDelayMs  = 150;  // pass interval while the backpack is open
 constexpr int kPendingDelayMs    = 50;   // while TAKE item texts are still being read
 constexpr int kClosedDelayMs     = 250;  // backpack closed
@@ -29,6 +31,21 @@ constexpr uint32_t kFaultBackoff = 10;   // consecutive faults before slowing do
 
 long long MsSince(Clock::time_point t, Clock::time_point now) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(now - t).count();
+}
+
+// The clock of an inventory reading's ScanStamp (see TabReading in RunRules.h).
+uint64_t SteadyMs() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+}
+
+// The guild stash tab that is selected; unknown when the panel is closed, the host cannot tell, or
+// it is older than the call.
+GuildTab ReadGuildTab(const PluginSDK::Context* ctx) {
+    const PluginSDK::StashTabList tabs = ctx->Game.EnumerateStashTabs(PluginSDK::StashDomain::Guild);
+    for (const PluginSDK::StashTab& tab : tabs.Tabs)
+        if (tab.IsActive == 1) return GuildTab{tab.Index, tab.Name};
+    return {};
 }
 
 } // namespace
@@ -47,12 +64,19 @@ void Scanner::Start(const PluginSDK::Context* ctx) {
     m_lastAreaCounter = 0;
     m_modLanguage = ModLanguage();
     m_modLanguageSet = false;
-    m_lastPublishedActive = true;
+    m_run.store(RunKind::None, std::memory_order_relaxed);   // a disable may have cut a run short
+    m_confirmRun.store(0, std::memory_order_relaxed);
     m_lastScanRequest = {};
+    m_requested = false;
+    m_guildOpen = false;
+    m_askedForRun = 0;
+    m_guildAskedMs = 0;
+    m_guildBefore = GuildTab();
     m_textCache.Clear();
     m_query = SearchQuery();
     m_queryColumn = -2;
     m_gameHighlight.Reset();
+    m_highlight.Reset();
     m_lastHighlight = PoeHighlight();
     m_lastHighlightOk = false;
     m_lastPassPending = false;
@@ -88,8 +112,22 @@ void Scanner::SetDisplaySize(float w, float h) {
     m_displayH.store(h, std::memory_order_relaxed);
 }
 
-void Scanner::SetTransferRunning(bool running) {
-    m_transferRunning.store(running, std::memory_order_relaxed);
+void Scanner::BeginRun(bool take, bool confirmTab) {
+    const bool confirm = take && confirmTab;
+    if (confirm && ++m_confirmRuns == 0) m_confirmRuns = 1;   // 0 is "none"
+    m_confirmRun.store(confirm ? m_confirmRuns : 0, std::memory_order_relaxed);
+    m_run.store(take ? RunKind::Take : RunKind::Transfer, std::memory_order_relaxed);
+    if (confirm) Wake();
+}
+
+void Scanner::TabConfirmed() {
+    m_confirmRun.store(0, std::memory_order_relaxed);
+}
+
+void Scanner::EndRun() {
+    m_confirmRun.store(0, std::memory_order_relaxed);
+    m_run.store(RunKind::None, std::memory_order_relaxed);
+    Wake();
 }
 
 void Scanner::Wake() {
@@ -104,33 +142,51 @@ void Scanner::Publish(std::shared_ptr<ScanSnapshot> snap) {
     snap->seq = ++m_seq;
     snap->at = Clock::now();
     snap->textCacheSize = m_textCache.Size();
-    m_lastPublishedActive = snap->active;
     std::shared_ptr<const ScanSnapshot> frozen = std::move(snap);
     std::lock_guard<std::mutex> lock(m_mutex);
     m_latest = std::move(frozen);
 }
 
 void Scanner::PublishInactive() {
-    // One inactive snapshot is enough; the overlay ignores stale ones anyway,
-    // but refresh it now and then so its age stays meaningful.
+    // A fresh one every pass keeps the age shown in Diagnostics meaningful.
     Publish(std::make_shared<ScanSnapshot>());
+}
+
+// The next host reading may be asked for at `at`. A run that waits for its tab asks at once, one time.
+bool Scanner::ScanDue(Clock::time_point at) const {
+    const uint32_t waiting = m_confirmRun.load(std::memory_order_relaxed);
+    if (waiting != 0 && waiting != m_askedForRun) return true;
+    return m_lastScanRequest.time_since_epoch().count() == 0 || MsSince(m_lastScanRequest, at) >= kScanRequestMs;
 }
 
 void Scanner::Run() {
     uint32_t consecutive = 0;
     bool reported = false;
     for (;;) {
+        // The host reads the inventories on its own thread, so a pass is two steps: ask, and
+        // kScanAnswerMs later take the answer. Taken at once it would be the previous answer.
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_cv.wait_for(lock, std::chrono::milliseconds(m_nextDelayMs), [this] { return m_stop || m_wake; });
+            int delay = m_nextDelayMs;
+            const int ask = delay - kScanAnswerMs;
+            if (ask > 0 && ScanDue(Clock::now() + std::chrono::milliseconds(ask))) delay = ask;
+            m_cv.wait_for(lock, std::chrono::milliseconds(delay), [this] { return m_stop || m_wake; });
             if (m_stop) break;
             m_wake = false;
         }
-        if (PassSeh(this) != 0) {
+        m_requested = false;
+        GuardedSeh(this, &Scanner::RequestCpp);
+        if (m_requested) {
+            const int answer = m_confirmRun.load(std::memory_order_relaxed) != 0 ? kConfirmDelayMs : kScanAnswerMs;
+            std::unique_lock<std::mutex> lock(m_mutex);
+            if (m_cv.wait_for(lock, std::chrono::milliseconds(answer), [this] { return m_stop; })) break;
+        }
+        if (GuardedSeh(this, &Scanner::PassCpp) != 0) {
             m_faults.fetch_add(1, std::memory_order_relaxed);
             ++consecutive;
             m_textCache.Clear();
             m_gameHighlight.Reset();
+            m_highlight.Reset();
             if (consecutive >= kFaultBackoff) {
                 if (!reported && m_ctx) {
                     m_ctx->Log.Error("Quick Stash: the background reader keeps failing; retrying every 2 s");
@@ -147,12 +203,33 @@ void Scanner::Run() {
     }
 }
 
-int Scanner::PassSeh(Scanner* self) {
+int Scanner::GuardedSeh(Scanner* self, void (Scanner::*step)()) {
     __try {
-        self->PassCpp();
+        (self->*step)();
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 1;
+    }
+}
+
+// The first step of a pass: asks the host for a fresh reading when one is due.
+__declspec(noinline) void Scanner::RequestCpp() {
+    try {
+        const PluginSDK::Context* ctx = m_ctx;
+        if (!ctx || !ctx->Game.IsInGame() || !ctx->Game.IsForeground()) return;
+        const auto now = Clock::now();
+        if (!ScanDue(now)) return;
+        const uint32_t waiting = m_confirmRun.load(std::memory_order_relaxed);
+        if (waiting != 0 && waiting != m_askedForRun) {
+            // Read before the request: the same tab after the answer means no switch in between.
+            m_guildBefore = m_guildOpen ? ReadGuildTab(ctx) : GuildTab();
+            m_guildAskedMs = SteadyMs();
+            m_askedForRun = waiting;
+        }
+        ctx->Inventory.Scan(-1);
+        m_lastScanRequest = now;
+        m_requested = true;
+    } catch (...) {
     }
 }
 
@@ -181,12 +258,9 @@ __declspec(noinline) void Scanner::PassCpp() {
             m_lastAreaCounter = area;
             m_textCache.Clear();
             m_gameHighlight.Reset();
+            m_highlight.Reset();
         }
 
-        if (m_lastScanRequest.time_since_epoch().count() == 0 || MsSince(m_lastScanRequest, t0) >= kScanRequestMs) {
-            ctx->Inventory.Scan(-1);  // asynchronous: the host reads on its own thread
-            m_lastScanRequest = t0;
-        }
         const std::vector<PluginSDK::Inventory> all = ctx->Inventory.GetAll();
 
         float w = m_displayW.load(std::memory_order_relaxed);
@@ -205,29 +279,51 @@ __declspec(noinline) void Scanner::PassCpp() {
             snap->backpack = *bp;
             snap->backpackFreeCells = FreeCells(*bp);
         }
+        const RunKind run = m_run.load(std::memory_order_relaxed);
+        const uint32_t waiting = run == RunKind::Take ? m_confirmRun.load(std::memory_order_relaxed) : 0;
+        const bool confirming = waiting != 0;
         if (!bp || !bp->Grid.Valid) {
+            m_guildOpen = false;
             m_gameHighlight.Reset();
+            m_highlight.Reset();
             snap->passMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
             Publish(std::move(snap));
-            m_nextDelayMs = kClosedDelayMs;
+            m_nextDelayMs = confirming ? kConfirmDelayMs : kClosedDelayMs;
             return;
         }
 
         const PluginSDK::Inventory* stash = FindOpenStashAny(ctx, all, bp->InventoryId, w, h);
+        TabReading& tab = snap->stash;
         if (stash) {
-            snap->stashOpen = true;
-            snap->stashIsGuild = IsGuildStashInventory(*stash);
-            snap->stashId = stash->InventoryId;
+            tab.open = true;
+            tab.isGuild = IsGuildStashInventory(*stash);
+            tab.id = stash->InventoryId;
+            tab.address = stash->Address;
             snap->stashItemCount = static_cast<int>(stash->Items.size());
         }
+        m_guildOpen = tab.isGuild;
+        if (confirming && stash && waiting == m_askedForRun) {
+            // One publication with its time; the listing above may come from the one before it. Before
+            // this run's own request m_guildBefore is an earlier run's: such a pass says nothing.
+            const PluginSDK::InventorySnapshot read = ctx->Inventory.ReadSnapshot(stash->InventoryId);
+            tab.dated = true;
+            // A stamp from the future is no steady-clock time: this host cannot date its readings.
+            tab.datable = read.Supported && !(read.Ready && read.ScanStamp > SteadyMs());
+            tab.askedAtMs = m_guildAskedMs;
+            tab.guildBefore = m_guildBefore;
+            if (read.Ready && TabOnScreen(read.Value, w, h)) {
+                tab.readAtMs = read.ScanStamp;
+                tab.address = read.Value.Address;
+            }
+        }
+        if (run == RunKind::Take && tab.isGuild) tab.guild = ReadGuildTab(ctx);
 
-        m_nextDelayMs = kOpenPanelDelayMs;
-        const bool running = m_transferRunning.load(std::memory_order_relaxed);
-        if (stash && !running && m_takeEnabled.load(std::memory_order_relaxed)) {
+        m_nextDelayMs = confirming ? kConfirmDelayMs : kOpenPanelDelayMs;
+        if (stash && run == RunKind::None && m_takeEnabled.load(std::memory_order_relaxed)) {
             const bool reuse = m_lastHighlightOk && MsSince(m_lastHighlightAt, t0) < kHighlightReuseMs &&
                                m_lastPassPending;
             if (!reuse) {
-                m_lastHighlight = ReadPoeHighlight(ctx);
+                m_lastHighlight = m_highlight.Read(ctx, t0);
                 m_lastHighlightAt = t0;
                 m_lastHighlightOk = true;
             }
@@ -254,9 +350,10 @@ __declspec(noinline) void Scanner::PassCpp() {
                     m_query = SearchQuery(poe.filter, &filters);
                     m_queryColumn = column;
                 }
-                // The game's own result for the typed text, when it is readable.
+                // The game is asked about every typed text, also one that is no term yet ("!"); only a
+                // blank box has no result.
                 GameHighlightResult game;
-                const bool tryGame = m_useGameHighlight.load(std::memory_order_relaxed) && !m_query.Empty();
+                const bool tryGame = m_useGameHighlight.load(std::memory_order_relaxed) && !m_query.RawEmpty();
                 if (tryGame) {
                     std::vector<uintptr_t> onScreen;
                     onScreen.reserve(stash->Items.size());
@@ -265,7 +362,7 @@ __declspec(noinline) void Scanner::PassCpp() {
                     game = m_gameHighlight.Read(ctx, onScreen, poe.filter, t0);
                 } else {
                     m_gameHighlight.Reset();
-                    game.why = m_query.Empty() ? "no search text" : "turned off in the settings";
+                    game.why = m_query.RawEmpty() ? "no search text" : "turned off in the settings";
                 }
                 WithdrawSelection sel = SelectWithdrawTargets(ctx, *stash, w, h, m_textCache, m_query,
                                                               m_readMods.load(std::memory_order_relaxed),
@@ -285,6 +382,7 @@ __declspec(noinline) void Scanner::PassCpp() {
             }
         } else {
             m_gameHighlight.Reset();   // stash closed, a run going, TAKE off: start over next time
+            m_highlight.Reset();
         }
         m_lastPassPending = snap->takePending && !snap->takeFromGame;
 
@@ -293,10 +391,12 @@ __declspec(noinline) void Scanner::PassCpp() {
     } catch (const std::exception&) {
         m_lastHighlightOk = false;
         m_gameHighlight.Reset();
+        m_highlight.Reset();
         m_nextDelayMs = kClosedDelayMs;
     } catch (...) {
         m_lastHighlightOk = false;
         m_gameHighlight.Reset();
+        m_highlight.Reset();
         m_nextDelayMs = kClosedDelayMs;
     }
 }

@@ -58,7 +58,7 @@ std::string BuildDirectNameText(const PluginSDK::Context* ctx, const PluginSDK::
     std::string s;
     if (!ctx || !item.Address) return s;
     const std::string base = ctx->Inventory.ReadItemBaseTypeName(item.Address);
-    if (base.empty()) return s;  // the item is gone (moved or freed)
+    if (base.empty()) return s;  // no item there; a name proves nothing (see the header)
     if (base != item.BaseTypeName) {
         s += '\n';
         s += base;
@@ -90,15 +90,6 @@ std::string BuildFactText(const PluginSDK::InventoryItem& item, const PluginSDK:
 }
 
 ModTextResult BuildModText(const PluginSDK::Context* ctx, const PluginSDK::InventoryItem& item,
-                           const ModLanguage& language) {
-    if (!ctx || !item.Address) return {};
-    // Liveness check first: an item that moved since the listing reads empty.
-    if (ctx->Inventory.ReadItemBaseTypeName(item.Address).empty()) return {};
-    const PluginSDK::ItemMods mods = ctx->Inventory.ReadItemMods(item.Address);
-    return BuildModText(ctx, item, mods, language);
-}
-
-ModTextResult BuildModText(const PluginSDK::Context* ctx, const PluginSDK::InventoryItem& item,
                            const PluginSDK::ItemMods& mods, const ModLanguage& language) {
     ModTextResult r;
     if (!ctx || !item.Address) return r;
@@ -108,8 +99,8 @@ ModTextResult BuildModText(const PluginSDK::Context* ctx, const PluginSDK::Inven
         &mods.ImplicitMods, &mods.ExplicitMods, &mods.EnchantMods, &mods.HellscapeMods, &mods.CrucibleMods};
     for (const auto* g : groups) {
         for (const auto& m : *g) {
-            // Mod.Name is a stat id (not display text) and stays out: it made
-            // short searches match items the game does not highlight.
+            // Mod.Name is a stat id, not display text, and stays out: with it short
+            // searches match items the game does not highlight.
             if (!m.AffixName.empty()) { s += '\n'; s += m.AffixName; }
             if (m.StatKey.empty()) continue;
             const std::string line = ctx->Inventory.FormatStat(m.StatKey, m.Value0, m.Value1);
@@ -142,88 +133,140 @@ ModTextResult BuildModText(const PluginSDK::Context* ctx, const PluginSDK::Inven
     return r;
 }
 
-void ItemTextCache::BeginPass() {
+namespace {
+
+long long MsBetween(ItemTextCache::Clock::time_point from, ItemTextCache::Clock::time_point to) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+}
+
+} // namespace
+
+void ItemTextCache::BeginPass(Clock::time_point now) {
+    // After a pause (a run, the game's own result in use) every item counts as not seen of late.
+    m_pass += m_pass != 0 && MsBetween(m_now, now) > kPauseMs ? 2 : 1;
+    m_now = now;
     m_nameBudget = kMaxNameReadsPerPass;
     m_modBudget = kMaxModReadsPerPass;
+    m_checkBudget = kMaxChecksPerPass;
+    m_refreshBudget = kMaxRefreshesPerPass;
+    m_rereadMs = 0.0;
+    m_searches = 0;
     if (m_map.size() > kItemTextCacheMax) m_map.clear();
+}
+
+// Whether to read the mods of an entry with a text once more, and the budget for it.
+bool ItemTextCache::TakeReread(const Entry& e) {
+    if (m_modBudget <= 0 || m_rereadMs >= kMaxRereadMsPerPass) return false;
+    if (e.suspect) {
+        if (m_checkBudget <= 0) return false;
+        --m_checkBudget;
+    } else {
+        const long long age = MsBetween(e.readAt, m_now);
+        const bool retry = e.failures > 0 && e.failures < kMaxFailedReads && age >= kRetryFailedReadMs;
+        const bool old = e.goodRead && age >= kRefreshAfterMs;
+        if ((!retry && !old) || m_refreshBudget <= 0) return false;
+        --m_refreshBudget;
+    }
+    --m_modBudget;
+    return true;
 }
 
 const std::string& ItemTextCache::Text(const PluginSDK::Context* ctx, const PluginSDK::InventoryItem& item,
                                        bool readMods, const ModLanguage& language, bool& complete) {
+    return Refresh(ctx, item, readMods, language, complete).combined;
+}
+
+bool ItemTextCache::Matches(const PluginSDK::Context* ctx, const PluginSDK::InventoryItem& item, bool readMods,
+                            const ModLanguage& language, const SearchQuery& query, bool& complete) {
+    Entry& e = Refresh(ctx, item, readMods, language, complete);
+    if (e.judgedFor != query.Id()) {
+        ++m_searches;
+        e.matched = query.Matches(e.combined);
+        e.judgedFor = query.Id();
+    }
+    return e.matched;
+}
+
+ItemTextCache::Entry& ItemTextCache::Refresh(const PluginSDK::Context* ctx, const PluginSDK::InventoryItem& item,
+                                             bool readMods, const ModLanguage& language, bool& complete) {
+    const std::string_view languageName = language.hostName ? language.hostName : "";
     Entry& e = m_map[item.Address];
-    if (e.path != item.Path) {
+    if (e.seenPass == 0 || e.path != item.Path || e.language != languageName) {
         e = Entry{};
         e.path = item.Path;
+        e.language = languageName;
+        e.classFolded = FoldCase(BuildClassSearchText(item.Path, language));
+        // What the class alone settles needs no mods read (CopyText.h).
+        const ItemClassText* cls = FindItemClass(item.Path);
+        e.factsFromRead = !cls || FactsNeedModsRead(ItemClassId(*cls));
+        e.modsFromRead = !cls || !ClassWithoutMods(ItemClassId(*cls));
+        e.factsFolded = FoldCase(BuildFactText(item, nullptr, language));
+    } else if (e.seenPass + 1 < m_pass || e.slotX != item.SlotX || e.slotY != item.SlotY) {
+        e.suspect = true;
     }
+    e.seenPass = m_pass;
+    e.slotX = item.SlotX;
+    e.slotY = item.SlotY;
     const std::string source = BuildNameSearchText(item);
     if (e.listSource != source) {
         e.listSource = source;
         e.listFolded = FoldCase(source);
         e.combinedValid = false;
     }
-    const std::string_view classLanguage = language.hostName ? language.hostName : "";
-    if (!e.classRead || e.classLanguage != classLanguage) {
-        e.classFolded = FoldCase(BuildClassSearchText(item.Path, language));
-        e.classLanguage = classLanguage;
-        e.classRead = true;
-        e.combinedValid = false;
-    }
     complete = true;
     // One mods read serves the copy text lines (rarity, item level, requirement; always) and the
     // mod lines (only with "Search item mods too").
-    bool needFacts = !e.factsRead || e.factsLanguage != classLanguage;
-    bool needMods = readMods && !e.modsRead;
-    if (needFacts || needMods) {
-        // A class that tells every line by itself (currency, gems, ...) needs no mods read for them,
-        // and a class without a Mods component has no mod lines: the host's read of such an item is a
-        // slow failed lookup.
-        const ItemClassText* cls = FindItemClass(item.Path);
-        if (needMods && cls && ClassWithoutMods(ItemClassId(*cls))) {
-            e.modsFolded.clear();
-            e.modsRead = true;
-            e.combinedValid = false;
-            needMods = false;
-        }
-        if (needFacts && cls && !FactsNeedModsRead(ItemClassId(*cls))) {
-            e.factsFolded = FoldCase(BuildFactText(item, nullptr, language));
-            e.factsLanguage = classLanguage;
-            e.factsRead = true;
-            e.combinedValid = false;
-            needFacts = false;
-        }
-    }
-    if (needFacts || needMods) {
-        if (m_modBudget > 0) {
+    const bool wantMods = readMods && e.modsFromRead;
+    bool refreshed = false;
+    if (e.factsFromRead || wantMods) {
+        const bool unread = (e.factsFromRead && !e.factsRead) || (wantMods && !e.modsRead);
+        bool read = false;
+        if (!unread) {
+            read = TakeReread(e);
+        } else if (m_modBudget > 0) {
             --m_modBudget;
-            // Liveness check first: an item that moved since the listing reads empty.
-            const bool alive = ctx && item.Address && !ctx->Inventory.ReadItemBaseTypeName(item.Address).empty();
-            PluginSDK::ItemMods mods{};
-            if (alive) mods = ctx->Inventory.ReadItemMods(item.Address);
-            const PluginSDK::ItemMods* read = (alive && mods.Valid) ? &mods : nullptr;
-            if (needFacts) {
-                e.factsFolded = FoldCase(BuildFactText(item, read, language));
-                e.factsLanguage = classLanguage;
-                e.factsRead = true;
-                e.combinedValid = false;
-            }
-            if (needMods) {
-                ModTextResult modText = read ? BuildModText(ctx, item, *read, language) : ModTextResult{};
-                e.modsFolded = FoldCase(modText.text);
-                e.modsRead = !modText.pending;  // localized text still loading: read again next pass
-                if (modText.pending) complete = false;
-                e.combinedValid = false;
-            }
+            read = true;
         } else {
             complete = false;
         }
+        if (read) {
+            const auto started = Clock::now();
+            // ReadItemMods is the live check: it answers nothing for an address that is no item any
+            // more. The item level tells a reading from one that found no mods data, an item the game
+            // was just updating for example.
+            PluginSDK::ItemMods mods{};
+            if (ctx && item.Address) mods = ctx->Inventory.ReadItemMods(item.Address);
+            const bool good = mods.Valid && mods.ItemLevel > 0;
+            // A failed reading replaces nothing and holds nothing up: the item is searched by what is
+            // known until a later one succeeds.
+            if (good && e.factsFromRead) e.factsFolded = FoldCase(BuildFactText(item, &mods, language));
+            e.factsRead = true;
+            if (wantMods) {
+                bool pending = false;
+                if (good) {
+                    const ModTextResult modText = BuildModText(ctx, item, mods, language);
+                    e.modsFolded = FoldCase(modText.text);
+                    pending = modText.pending;
+                }
+                e.modsRead = !pending;  // localized text still loading: read again next pass
+                if (pending) complete = false;
+            }
+            e.combinedValid = e.combinedValid && !good;
+            refreshed = good && e.goodRead;
+            e.goodRead = e.goodRead || good;
+            e.failures = good ? 0 : e.failures + 1;
+            e.suspect = false;
+            e.readAt = m_now;
+            if (!unread) m_rereadMs += std::chrono::duration<double, std::milli>(Clock::now() - started).count();
+        }
     }
-    if (!e.namesRead) {
+    if (!e.namesRead || refreshed) {
         if (m_nameBudget > 0) {
             --m_nameBudget;
             e.namesFolded = FoldCase(BuildDirectNameText(ctx, item));
             e.namesRead = true;
             e.combinedValid = false;
-        } else {
+        } else if (!e.namesRead) {
             complete = false;
         }
     }
@@ -236,8 +279,9 @@ const std::string& ItemTextCache::Text(const PluginSDK::Context* ctx, const Plug
         if (withMods) e.combined += e.modsFolded;
         e.combinedMods = withMods;
         e.combinedValid = true;
+        e.judgedFor = 0;
     }
-    return e.combined;
+    return e;
 }
 
 namespace {
@@ -281,8 +325,7 @@ WithdrawSelection SelectWithdrawTargets(const PluginSDK::Context* ctx, const Plu
                                         const SearchQuery& query, bool readMods, const ModLanguage& language,
                                         const GameHighlightResult* game) {
     WithdrawSelection sel;
-    // The game's own result when it is readable; the plugin's search otherwise.
-    const bool useGame = game && game->verdict != GameVerdict::Unavailable && !query.Empty();
+    const bool useGame = game && game->verdict != GameVerdict::Unavailable && !query.RawEmpty();
     if (useGame && game->verdict == GameVerdict::Pending) sel.pending = true;
     if (!useGame) cache.BeginPass();
     std::vector<Hit> hits;
@@ -293,11 +336,12 @@ WithdrawSelection SelectWithdrawTargets(const PluginSDK::Context* ctx, const Plu
         if (!rect) continue;
         if (useGame) {
             if (!game->matched.contains(item.Address)) continue;
-        } else if (!query.Empty()) {
+        } else if (!query.RawEmpty()) {
+            if (query.Empty()) continue;
             bool complete = true;
-            const std::string& text = cache.Text(ctx, item, readMods, language, complete);
+            const bool matched = cache.Matches(ctx, item, readMods, language, query, complete);
             if (!complete) sel.pending = true;
-            if (!query.Matches(text)) continue;
+            if (!matched) continue;
         }
         hits.push_back(Hit{item.SlotY, item.SlotX, *rect});
         qty += item.StackCount > 0 ? item.StackCount : 1;

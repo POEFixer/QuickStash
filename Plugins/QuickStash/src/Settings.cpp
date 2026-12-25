@@ -42,6 +42,24 @@ float ReadFloat(const json& j, const char* key, float fallback, float lo, float 
     return static_cast<float>(std::clamp(v, static_cast<double>(lo), static_cast<double>(hi)));
 }
 
+// The settings file beside itself under another name, for the player.
+void KeepCopy(const std::filesystem::path& file, const wchar_t* suffix) {
+    std::filesystem::path copy = file;
+    copy += suffix;
+    std::error_code ec;
+    std::filesystem::copy_file(file, copy, std::filesystem::copy_options::overwrite_existing, ec);
+}
+
+// Renames the file that could not be read to settings.json.unreadable, so a new one replaces nothing. False while it
+// is still there: then nothing may be written.
+bool MoveAside(const std::filesystem::path& file) {
+    std::filesystem::path aside = file;
+    aside += L".unreadable";
+    if (::MoveFileExW(file.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    const DWORD error = ::GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
 float Clamp01(float v) {
     return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 1.0f;
 }
@@ -95,8 +113,8 @@ bool Settings::FromJson(const std::string& text) {
     const json j = json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded() || !j.is_object()) return false;
 
-    // "enabled" and "debug_mode" (upstream 1.4.2 and older) are no longer
-    // read: the host's Enabled checkbox and the Diagnostics card replace them.
+    // Files of upstream 1.4.2 and older also hold "enabled" and "debug_mode", ignored on purpose: the
+    // host's Enabled checkbox and the Diagnostics card do their job.
     clickDelayMs     = ReadInt(j, "click_delay_ms", clickDelayMs, kClickDelayMinMs, kClickDelayMaxMs);
     postClickDelayMs = ReadInt(j, "post_click_delay_ms", postClickDelayMs, kPostClickDelayMinMs, kPostClickDelayMaxMs);
     cursorSettleMs   = ReadInt(j, "cursor_settle_ms", cursorSettleMs, kCursorSettleMinMs, kCursorSettleMaxMs);
@@ -142,6 +160,7 @@ bool Settings::FromJson(const std::string& text) {
 
 LoadResult Settings::Load(const std::filesystem::path& pluginDir) {
     LoadResult result = LoadResult::Missing;
+    m_fileUnread = false;
     try {
         if (pluginDir.empty()) return result;
         const std::filesystem::path path = SettingsPath(pluginDir);
@@ -166,18 +185,16 @@ LoadResult Settings::Load(const std::filesystem::path& pluginDir) {
                 result = readOk ? LoadResult::Unparsable : LoadResult::Unreadable;
             }
         }
-        // The file is there but gave nothing usable: keep a copy for the player and
-        // treat the defaults as already written, so Save() leaves the file alone
-        // until a setting is really changed.
-        std::filesystem::path corrupt = path;
-        corrupt += L".corrupt";
-        std::filesystem::copy_file(path, corrupt, std::filesystem::copy_options::overwrite_existing, ec);
+        // The file is there but gave nothing usable: treat the defaults as already
+        // written, so Save() leaves the file alone until a setting is really changed.
+        if (result == LoadResult::Unparsable) KeepCopy(path, L".corrupt");
         m_lastWritten = ToJson();
     } catch (...) {
         // Keep whatever was applied; a broken file never takes the host down.
         try { m_lastWritten = ToJson(); } catch (...) {}
         if (result == LoadResult::Missing) result = LoadResult::Unreadable;
     }
+    m_fileUnread = result == LoadResult::Unreadable;
     return result;
 }
 
@@ -203,11 +220,16 @@ bool Settings::Save(const std::filesystem::path& pluginDir) const {
                 return false;
             }
         }
+        if (m_fileUnread && !MoveAside(target)) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
         if (!::MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             std::filesystem::remove(tmp, ec);
             return false;
         }
         m_lastWritten = text;
+        m_fileUnread = false;
         return true;
     } catch (...) {
         return false;

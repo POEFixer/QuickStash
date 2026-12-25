@@ -66,7 +66,6 @@ inline int CountTransferable(const PluginSDK::Inventory& inv, const QuickStashCo
     return n;
 }
 
-// Backpack cells not covered by any item.
 inline int FreeCells(const PluginSDK::Inventory& inv) {
     bool used[QuickStashConfig::kGridRows][QuickStashConfig::kGridCols] = {};
     for (const auto& item : inv.Items) {

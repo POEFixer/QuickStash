@@ -32,7 +32,7 @@ int ItemClassLanguageColumn(const char* hostName);
 // name there (-1 or 0: English only). A language without a name for the class adds nothing.
 void AppendItemClass(std::string& s, const ItemClassText& cls, int languageColumn);
 
-// The item class Id ("Helmet"; diagnostics).
+// The ItemClasses Id ("Helmet"), as ItemFacts::classId and the class rules of CopyText.h take it.
 const char* ItemClassId(const ItemClassText& cls);
 
 } // namespace QuickStashGame

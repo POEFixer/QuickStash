@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.5
+
+- Built with the plugin SDK headers of POEFixer 438. Nothing changes in what the plugin does.
+
 ## 1.5.4
 
 - A run stops when you leave the area or the game, when the inventory closes and when POEFixer itself uses the mouse. Letting go of Ctrl or moving the mouse no longer makes it click a neighbouring slot.

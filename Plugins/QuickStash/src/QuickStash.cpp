@@ -33,7 +33,7 @@
 POEFIXER_PLUGIN_INFO(
     "QuickStash",
     "Quick Stash",
-    "1.5.4",
+    "1.5.5",
     "Omer Faruk ARPA, POEFixer",
     "One-click Transfer from your backpack into the open stash, vendor or trade window, and TAKE from the stash by the game's own item search.")
 

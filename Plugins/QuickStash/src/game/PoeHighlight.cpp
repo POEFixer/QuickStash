@@ -8,6 +8,7 @@
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace QuickStashGame {
@@ -105,26 +106,8 @@ constexpr int   kMaxVisited   = 6000;
 constexpr int   kMaxDepth     = 32;
 constexpr size_t kLongTextBytes = 128;    // from here on only one-line texts count (a search may be this long)
 constexpr size_t kMaxTextBytes  = 4096;   // above the longest text the host hands over (1000 UTF-16 units)
-constexpr int   kPanelLevels  = 2;        // the remembered panel is at least this far above the label
-constexpr float kRowMaxDx     = 450.0f;  // search text sits within this distance right of the label
-constexpr float kRowMaxDy     = 20.0f;
-
-// One walk over visible UI elements: every element looked at with the one it was reached from.
-struct UiWalk {
-    struct Node {
-        uintptr_t element = 0;
-        int       parent = -1;   // index in `nodes`; -1 = where the walk began
-    };
-    std::vector<Node>   nodes;
-    std::vector<UiText> texts;
-
-    std::vector<int> PathTo(int node) const {   // from the start of the walk down to `node`
-        std::vector<int> path;
-        for (int n = node; n >= 0; n = nodes[static_cast<size_t>(n)].parent) path.push_back(n);
-        std::reverse(path.begin(), path.end());
-        return path;
-    }
-};
+constexpr int   kPanelLevels  = 2;        // the remembered panel is this far above the label
+constexpr float kRowHeight    = 20.0f;   // diagnostics: texts this close to the label's height are listed
 
 // Tooltips and descriptions are the other long texts, and they have line breaks: leaving them out
 // spares their screen positions.
@@ -133,8 +116,8 @@ bool MayBeSearchText(const std::string& t) {
     return t.size() < kLongTextBytes || t.find('\n') == std::string::npos;
 }
 
-// The texts below `start`, an element `startDepth` levels below the game UI's root.
-UiWalk WalkUi(const PluginSDK::Context* ctx, uintptr_t start, int startDepth, size_t maxTexts) {
+// Everything visible below `start`, an element `startDepth` levels below the game UI's root.
+UiWalk WalkUi(const PluginSDK::Context* ctx, uintptr_t start, int startDepth) {
     struct Open {
         uintptr_t element;
         int       depth;
@@ -145,23 +128,25 @@ UiWalk WalkUi(const PluginSDK::Context* ctx, uintptr_t start, int startDepth, si
     std::vector<Open> stack;
     stack.reserve(256);
     stack.push_back(Open{start, startDepth, -1});
-    while (!stack.empty() && walk.nodes.size() < static_cast<size_t>(kMaxVisited) && walk.texts.size() < maxTexts) {
+    while (!stack.empty() && walk.nodes.size() < static_cast<size_t>(kMaxVisited)) {
         const Open at = stack.back();
         stack.pop_back();
         const int node = static_cast<int>(walk.nodes.size());
-        walk.nodes.push_back(UiWalk::Node{at.element, at.parent});
+        walk.nodes.push_back(UiWalk::Node{at.element, at.parent, false, false});
         if (at.depth > kMaxDepth) continue;
         if (!ctx->Ui.IsVisible(at.element)) continue;
+        walk.nodes.back().visible = true;
         // GetStringId would return the same localized string: one read per element is enough.
         std::string t = ctx->Ui.GetText(at.element);
-        if (MayBeSearchText(t)) {
-            float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
-            if (ctx->Ui.ComputeScreenRect(at.element, x, y, w, h))
-                walk.texts.push_back(UiText{std::move(t), x, y, node});
-        }
+        float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+        if (MayBeSearchText(t) && ctx->Ui.ComputeScreenRect(at.element, x, y, w, h))
+            walk.texts.push_back(UiText{std::move(t), x, y, node});
+        else
+            walk.nodes.back().unreadText = !t.empty();
         for (const uintptr_t c : ctx->Ui.GetChildren(at.element))
             if (c) stack.push_back(Open{c, at.depth + 1, node});
     }
+    walk.budgetEnded = !stack.empty();
     return walk;
 }
 
@@ -172,23 +157,47 @@ HostAnchor ReadHostAnchor(const PluginSDK::Context* ctx) {
                           info.known ? GameLanguageFromCsdName(info.csdName) : GameLanguage::Auto);
 }
 
-// The way from the root to the smallest panel that holds the label and every text used beside it,
-// kPanelLevels above the label at least. Empty when that is the root itself.
-std::vector<uintptr_t> PanelPath(const UiWalk& walk, const std::vector<int>& usedNodes) {
-    if (usedNodes.empty()) return {};
-    const std::vector<int> label = walk.PathTo(usedNodes.front());
-    size_t common = label.size() > static_cast<size_t>(kPanelLevels) ? label.size() - kPanelLevels : 0;
-    for (const int used : usedNodes) {
-        const std::vector<int> path = walk.PathTo(used);
-        size_t same = 0;
-        while (same < path.size() && same < common && path[same] == label[same]) ++same;
-        common = same;
-    }
-    if (common < 2) return {};
+// The way from the root to the panel the search row lies in, kPanelLevels above the label. Empty when
+// that is the root itself.
+std::vector<uintptr_t> PanelPath(const UiWalk& walk, int label) {
+    const std::vector<int> path = walk.PathTo(label);
+    if (path.size() < static_cast<size_t>(kPanelLevels) + 2) return {};
     std::vector<uintptr_t> out;
-    out.reserve(common);
-    for (size_t i = 0; i < common; ++i) out.push_back(walk.nodes[static_cast<size_t>(label[i])].element);
+    out.reserve(path.size() - kPanelLevels);
+    for (size_t i = 0; i + kPanelLevels < path.size(); ++i)
+        out.push_back(walk.nodes[static_cast<size_t>(path[i])].element);
     return out;
+}
+
+int ParentOf(const UiWalk& walk, int node) {
+    return node >= 0 ? walk.nodes[static_cast<size_t>(node)].parent : -1;
+}
+
+// An element of a box beside the label. The box itself is left out: it is a shorter object than the
+// place its text would be read from, so what comes back is not its own.
+bool InFieldBox(const UiWalk& walk, int label, int node) {
+    const int row = ParentOf(walk, label), box = ParentOf(walk, node);
+    return row >= 0 && box >= 0 && box != label && ParentOf(walk, box) == row &&
+           walk.nodes[static_cast<size_t>(node)].visible;
+}
+
+bool HasFieldBox(const UiWalk& walk, int label) {
+    for (size_t n = 0; n < walk.nodes.size(); ++n)
+        if (InFieldBox(walk, label, static_cast<int>(n))) return true;
+    return false;
+}
+
+// The first matching text with a field beside it, else the first matching one: the label's words typed
+// into the field are no label.
+template <typename Match>
+const UiText* FindLabel(const UiWalk& walk, Match matches) {
+    const UiText* first = nullptr;
+    for (const auto& t : walk.texts) {
+        if (!matches(t.text)) continue;
+        if (HasFieldBox(walk, t.node)) return &t;
+        if (!first) first = &t;
+    }
+    return first;
 }
 
 } // namespace
@@ -227,67 +236,109 @@ bool IsPlaceholderText(const std::string& raw) {
     return false;
 }
 
-PoeHighlight SelectHighlight(const std::vector<UiText>& texts, const HostAnchor& host, std::vector<int>* usedNodes) {
+std::vector<int> UiWalk::PathTo(int node) const {
+    std::vector<int> path;
+    for (int n = node; n >= 0; n = nodes[static_cast<size_t>(n)].parent) path.push_back(n);
+    std::reverse(path.begin(), path.end());
+    return path;
+}
+
+PoeHighlight SelectHighlight(const UiWalk& walk, const HostAnchor& host) {
     PoeHighlight r;
-    if (usedNodes) usedNodes->clear();
-    const UiText* anchor = nullptr;
-    for (const auto& e : texts) {
-        const int lang = MatchHighlightAnchor(e.text, host);
-        if (lang >= 0) {
-            anchor = &e;
-            r.language = static_cast<GameLanguage>(lang);
-            break;
-        }
+    const UiText* label = FindLabel(walk, [&](const std::string& t) { return MatchHighlightAnchor(t, host) >= 0; });
+    if (label) {
+        r.language = static_cast<GameLanguage>(MatchHighlightAnchor(label->text, host));
+    } else {
+        label = FindLabel(walk, [](const std::string& t) {
+            const std::string folded = FoldCase(t);
+            for (const char* id : kAnchorIds)
+                if (folded.find(id) != std::string::npos) return true;
+            return false;
+        });
     }
-    if (!anchor) {
-        for (const auto& e : texts) {
-            const std::string folded = FoldCase(e.text);
-            for (const char* id : kAnchorIds) {
-                if (folded.find(id) != std::string::npos) { anchor = &e; break; }
-            }
-            if (anchor) break;
-        }
+    if (!label) {
+        r.why = "no label";
+        return r;
     }
-    if (!anchor) return r;
+    r.x = label->x;
+    r.y = label->y;
+    r.labelNode = label->node;
 
-    r.found = true;
-    r.x = anchor->x;
-    r.y = anchor->y;
-    if (usedNodes) usedNodes->push_back(anchor->node);
-
+    bool field = false, unread = false;
+    for (size_t n = 0; n < walk.nodes.size(); ++n) {
+        if (!InFieldBox(walk, label->node, static_cast<int>(n))) continue;
+        field = true;
+        unread = unread || walk.nodes[n].unreadText;
+    }
     const UiText* value = nullptr;
-    bool placeholderFound = false;
-    bool ambiguous = false;
-    for (const auto& e : texts) {
-        if (&e == anchor) continue;
-        if (TrimAscii(e.text).empty()) continue;
-        if (MatchHighlightAnchor(e.text, host) >= 0) continue;
-        const float dx = e.x - anchor->x;
-        float dy = e.y - anchor->y;
-        if (dy < 0.0f) dy = -dy;
-        if (dx <= 0.0f || dx > kRowMaxDx || dy > kRowMaxDy) continue;
-        if (usedNodes) usedNodes->push_back(e.node);
-        if (IsPlaceholderText(e.text)) {
-            placeholderFound = true;
+    bool hint = false, several = false;
+    for (const auto& t : walk.texts) {
+        if (!InFieldBox(walk, label->node, t.node) || TrimAscii(t.text).empty()) continue;
+        if (IsPlaceholderText(t.text)) {
+            hint = true;
             continue;
         }
-        if (value && value->text != e.text) ambiguous = true;
-        if (!value || dx < value->x - anchor->x) value = &e;
+        if (value && value->text != t.text) several = true;
+        value = &t;
     }
-    if (ambiguous || (placeholderFound && value)) r.found = false;
-    else if (value) r.filter = TrimAscii(value->text);
-    else if (!placeholderFound) r.found = false;
+    if (!field) {
+        r.why = "no field beside the label";
+    } else if (unread) {
+        r.why = "the field's text cannot be read";
+    } else if (several || (hint && value)) {
+        r.why = "several texts in the field";
+    } else {
+        r.field = value ? SearchField::Typed : SearchField::Empty;
+        r.found = value || hint;
+        if (value) r.filter = TrimAscii(value->text);
+    }
     return r;
 }
 
-std::vector<UiText> CollectUiTexts(const PluginSDK::Context* ctx, size_t maxTexts, int* visitedOut) {
-    UiWalk walk = WalkUi(ctx, ctx ? ctx->Ui.GetGameUiRoot() : 0, 0, maxTexts);
-    if (visitedOut) *visitedOut = static_cast<int>(walk.nodes.size());
-    return std::move(walk.texts);
-}
+UiCapture CaptureUi(const PluginSDK::Context* ctx, size_t maxTexts) {
+    UiCapture c;
+    if (!ctx) return c;
+    UiWalk walk = WalkUi(ctx, ctx->Ui.GetGameUiRoot(), 0);
+    c.poe = SelectHighlight(walk, ReadHostAnchor(ctx));
+    c.poe.nodesVisited = static_cast<int>(walk.nodes.size());
+    c.gameLabel = ctx->Lang.GameString("StashPanelSearchLabel");
+    c.textCount = walk.texts.size();
+    c.budgetEnded = walk.budgetEnded;
 
-PoeHighlight ReadPoeHighlight(const PluginSDK::Context* ctx) {
-    return HighlightReader().Read(ctx, HighlightReader::Clock::now());
+    const int label = c.poe.labelNode, row = ParentOf(walk, label);
+    std::vector<UiText> others;
+    for (auto& t : walk.texts) {
+        if (label < 0) {
+            others.push_back(std::move(t));
+            continue;
+        }
+        if (t.node == label) {
+            c.labelText = t.text;
+            c.texts.push_back(std::move(t));
+            continue;
+        }
+        RowText r;
+        r.dx = t.x - c.poe.x;
+        r.dy = t.y - c.poe.y;
+        const std::vector<int> path = walk.PathTo(t.node);
+        if (InFieldBox(walk, label, t.node)) r.place = RowText::Place::Field;
+        else if (std::find(path.begin(), path.end(), row) != path.end()) r.place = RowText::Place::Row;
+        if (r.place == RowText::Place::Elsewhere && std::fabs(r.dy) > kRowHeight) {
+            others.push_back(std::move(t));
+            continue;
+        }
+        r.text = std::move(t);
+        c.row.push_back(std::move(r));
+    }
+    std::stable_sort(c.row.begin(), c.row.end(), [](const RowText& a, const RowText& b) {
+        return a.place != b.place ? a.place < b.place : std::fabs(a.dx) < std::fabs(b.dx);
+    });
+    for (const RowText& r : c.row) c.texts.push_back(r.text);
+    for (auto& t : others) {
+        if (c.texts.size() >= maxTexts) break;
+        c.texts.push_back(std::move(t));
+    }
+    return c;
 }
 
 PoeHighlight HighlightReader::Read(const PluginSDK::Context* ctx, Clock::time_point now) {
@@ -302,21 +353,19 @@ PoeHighlight HighlightReader::Read(const PluginSDK::Context* ctx, Clock::time_po
         bool shown = true;
         for (size_t i = 0; shown && i + 1 < m_path.size(); ++i, ++visited) shown = ctx->Ui.IsVisible(m_path[i]);
         if (shown) {
-            const UiWalk walk = WalkUi(ctx, m_path.back(), static_cast<int>(m_path.size()) - 1,
-                                       static_cast<size_t>(kMaxVisited));
+            const UiWalk walk = WalkUi(ctx, m_path.back(), static_cast<int>(m_path.size()) - 1);
             visited += static_cast<int>(walk.nodes.size());
-            PoeHighlight r = SelectHighlight(walk.texts, host);
+            PoeHighlight r = SelectHighlight(walk, host);
             r.nodesVisited = visited;
-            if (r.found) return r;
+            if (r.field != SearchField::Unreadable) return r;
         }
     }
 
-    const UiWalk walk = WalkUi(ctx, root, 0, static_cast<size_t>(kMaxVisited));
+    const UiWalk walk = WalkUi(ctx, root, 0);
     visited += static_cast<int>(walk.nodes.size());
-    std::vector<int> used;
-    PoeHighlight r = SelectHighlight(walk.texts, host, &used);
+    PoeHighlight r = SelectHighlight(walk, host);
     r.nodesVisited = visited;
-    m_path = r.found ? PanelPath(walk, used) : std::vector<uintptr_t>();
+    m_path = r.field != SearchField::Unreadable ? PanelPath(walk, r.labelNode) : std::vector<uintptr_t>();
     m_fullWalkAt = now;
     return r;
 }

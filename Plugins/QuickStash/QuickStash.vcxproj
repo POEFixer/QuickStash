@@ -124,6 +124,7 @@
     <ClInclude Include="src\ui\Diagnostics.h" />
     <ClInclude Include="src\ui\ExclusionGrid.h" />
     <ClInclude Include="src\ui\Overlay.h" />
+    <ClInclude Include="src\ui\SearchReport.h" />
     <ClInclude Include="src\ui\SettingsUi.h" />
     <ClInclude Include="src\ui\TextUtil.h" />
     <ClInclude Include="..\..\POEFixer\plugin_sdk\PluginAbi.h" />

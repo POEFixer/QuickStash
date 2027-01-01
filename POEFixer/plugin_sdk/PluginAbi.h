@@ -159,10 +159,13 @@ typedef enum {
     PSDK_MOD_KIND_CRUCIBLE  = 4,
 } PsdkModKind;
 
-// Origin of an enumerated stat (passed to PsdkStatVisitorFn).
+// The list an enumerated stat came from (passed to PsdkStatVisitorFn). The names are historical: neither list is
+// "from items" or "from buffs", both hold finished totals of the same stats, so never add them up.
 typedef enum {
+    // The active stats: every total of a monster; for a player only the totals the weapon set in hand changes. A
+    // stat missing there has its main value, which the host does not deliver: read it as "not known", not as 0.
     PSDK_STAT_SOURCE_ITEMS = 0,
-    PSDK_STAT_SOURCE_BUFFS = 1,
+    PSDK_STAT_SOURCE_BUFFS = 1,   // delivered by no host so far
 } PsdkStatSource;
 
 // Component PODs, each filled by the matching ComponentsServiceAbi::read_* from a component address

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.6
+
+- TAKE goes only by the text in the game's search box. Another text at the same height (the gold amount in a narrow game window, the name of a hideout person behind the stash window) no longer hides the button and is never used as the search.
+- An empty search box is called empty under "How it works", not "not readable". TAKE appears once you type something; the help no longer says that an empty box takes the whole tab.
+- The text report of Diagnostics says whether the search box was found, which texts lie in its row and how far from it, and whether the whole game UI was looked at. The list of UI texts starts with that row.
+
 ## 1.5.5
 
 - Built with the plugin SDK headers of POEFixer 438. Nothing changes in what the plugin does.

@@ -39,7 +39,8 @@ struct ScanSnapshot {
     int  stashItemCount = 0;
 
     bool takeScanned = false;          // search box and selection read this pass
-    bool highlightFound = false;
+    bool highlightFound = false;       // TAKE may go by `filter`
+    SearchField searchField = SearchField::Unreadable;
     float highlightX = 0.0f;
     float highlightY = 0.0f;
     std::string filter;

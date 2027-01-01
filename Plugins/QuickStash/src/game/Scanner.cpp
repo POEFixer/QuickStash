@@ -330,6 +330,7 @@ __declspec(noinline) void Scanner::PassCpp() {
             const PoeHighlight& poe = m_lastHighlight;
             snap->takeScanned = true;
             snap->highlightFound = poe.found;
+            snap->searchField = poe.field;
             snap->highlightX = poe.x;
             snap->highlightY = poe.y;
             snap->filter = poe.filter;

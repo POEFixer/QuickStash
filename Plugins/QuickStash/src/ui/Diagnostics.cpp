@@ -3,6 +3,7 @@
 // Copyright (C) Omer Faruk ARPA and POEFixer contributors.
 // Licensed under the GNU General Public License v3.0 (see LICENSE).
 #include "Diagnostics.h"
+#include "SearchReport.h"
 
 #include "../game/CopyText.h"
 #include "../game/GameHighlight.h"
@@ -42,100 +43,12 @@ std::string Fixed(double v, int decimals) {
 constexpr size_t kMaxItems = 40;
 constexpr size_t kMaxUiTexts = 400;
 
-bool IsValidUtf8(const std::string& s) {
-    size_t i = 0;
-    const size_t n = s.size();
-    while (i < n) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) { ++i; continue; }
-        size_t len = 0;
-        unsigned int cp = 0;
-        if (c >= 0xC2 && c <= 0xDF)      { len = 2; cp = c & 0x1Fu; }
-        else if (c >= 0xE0 && c <= 0xEF) { len = 3; cp = c & 0x0Fu; }
-        else if (c >= 0xF0 && c <= 0xF4) { len = 4; cp = c & 0x07u; }
-        else return false;
-        if (len > n - i) return false;
-        for (size_t k = 1; k < len; ++k) {
-            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
-            if ((cc & 0xC0u) != 0x80u) return false;
-            cp = (cp << 6) | (cc & 0x3Fu);
-        }
-        if (len == 3 && (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu))) return false;
-        if (len == 4 && (cp < 0x10000u || cp > 0x10FFFFu)) return false;
-        i += len;
-    }
-    return true;
-}
-
-const char* EncodingClass(const std::string& s) {
-    if (s.empty()) return "empty";
-    bool high = false, question = false;
-    for (const char ch : s) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        if (c >= 0x80) high = true;
-        else if (c == '?') question = true;
-    }
-    if (!high) return question ? "ascii+?" : "ascii";
-    if (!IsValidUtf8(s)) return "not-utf8";
-    return question ? "utf8+?" : "utf8";
-}
-
-std::string HexBytes(const std::string& s, size_t maxBytes) {
-    static const char kHex[] = "0123456789ABCDEF";
-    const size_t n = std::min(s.size(), maxBytes);
-    std::string out;
-    out.reserve(n * 3 + 4);
-    for (size_t i = 0; i < n; ++i) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (i) out += ' ';
-        out += kHex[c >> 4];
-        out += kHex[c & 0x0F];
-    }
-    if (s.size() > n) out += " ...";
-    return out;
-}
-
-std::string OneLine(const std::string& s, size_t maxBytes) {
-    if (!IsValidUtf8(s)) return "(not utf8, see hex)";
-    std::string out;
-    out.reserve(std::min(s.size(), maxBytes) + 4);
-    bool first = true;
-    for (char ch : s) {
-        if (ch == '\n' || ch == '\r') {
-            if (!first && !out.empty() && out.back() != '|') out += '|';
-            continue;
-        }
-        out += ch;
-        first = false;
-    }
-    if (!out.empty() && out.back() == '|') out.pop_back();
-    if (out.size() > maxBytes) {
-        size_t cut = maxBytes;
-        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) --cut;
-        out.resize(cut);
-        out += " ...";
-    }
-    return out;
-}
-
-void AppendField(std::string& r, const char* label, const std::string& value, size_t maxText) {
-    r += "  ";
-    r += label;
-    r += " [";
-    r += EncodingClass(value);
-    r += "] \"";
-    r += OneLine(value, maxText);
-    r += '"';
-    if (!value.empty()) {
-        r += " hex: ";
-        r += HexBytes(value, 48);
-    }
-    r += '\n';
-}
-
 // Whose result of the search TAKE's selection follows, and what keeps the game's from being it.
 std::string TakeSource(const QuickStashGame::ScanSnapshot* live) {
-    if (!live || !live->takeScanned || !live->highlightFound) return "nothing (no search box read)";
+    if (!live || !live->takeScanned) return "nothing (the search field was not looked at)";
+    if (!live->highlightFound)
+        return live->searchField == QuickStashGame::SearchField::Empty ? "nothing (the search field is empty)"
+                                                                       : "nothing (the search field is not readable)";
     std::string s = live->takeFromGame ? "the game's highlight" : "Quick Stash's own search";
     if (live->gameItemsOnScreen > 0)
         s += ", " + Num(live->gameItemsWithElement) + " of " + Num(live->gameItemsOnScreen) + " items with an element";
@@ -150,18 +63,13 @@ std::string BuildReport(const DiagCapture& c, const char* version) {
     r += version ? version : "";
     r += " text report\n";
     r += "Display: " + std::to_string(static_cast<int>(c.displayW)) + "x" + std::to_string(static_cast<int>(c.displayH)) + "\n";
-    r += "Highlight box found: ";
-    r += c.poe.found ? "yes" : "no";
-    r += ", language: ";
-    r += QuickStashGame::GameLanguageLabel(static_cast<int>(c.poe.language));
-    r += '\n';
-    AppendField(r, "filter", c.poe.filter, 160);
+    AppendSearchReport(r, c.ui);
     r += "Open tab: " + (c.tabSummary.empty() ? std::string("none") : c.tabSummary) + "\n";
     r += "Game highlight elements: " + std::to_string(c.gameElements) + " of " + std::to_string(c.gameItemsOnScreen) +
          " items on screen\n";
     r += "TAKE goes by: " + c.takeSource + "\n";
     const QuickStashGame::SearchFilters filters = QuickStashGame::MakeSearchFilters(c.filterColumn);
-    const QuickStashGame::SearchQuery query(c.poe.filter, &filters);
+    const QuickStashGame::SearchQuery query(c.ui.poe.filter, &filters);
     int nameHits = 0, modHits = 0;
     std::string body;
     int row = 0;
@@ -240,11 +148,10 @@ DiagCapture CaptureDiagnostics(const PluginSDK::Context* ctx, const char* versio
         c.inventories.push_back(std::move(row));
     }
 
-    c.uiTexts = QuickStashGame::CollectUiTexts(ctx, kMaxUiTexts, &c.uiVisited);
-    c.poe = QuickStashGame::ReadPoeHighlight(ctx);
+    c.ui = QuickStashGame::CaptureUi(ctx, kMaxUiTexts);
 
     const QuickStashGame::ModLanguage language =
-        QuickStashGame::ResolveModLanguage(ctx, languageSetting, c.poe.language);
+        QuickStashGame::ResolveModLanguage(ctx, languageSetting, c.ui.poe.language);
 
     if (const PluginSDK::Inventory* tab = QuickStashGame::FindOpenStashAny(ctx, all, bpId, displayW, displayH)) {
         const char* name = ctx->Inventory.GetName(tab->InventoryId);
@@ -368,10 +275,12 @@ void DrawDiagnosticsCard(const PluginSDK::Context* ctx, DiagnosticsState& state,
             .c_str());
     ImGui::TextUnformatted(
         I18n::TrF("diag_search_box",
-                  { { "state", c.poe.found ? I18n::Tr("diag_found") : I18n::Tr("diag_not_found") },
-                    { "text", c.poe.filter },
-                    { "encoding", EncodingClass(c.poe.filter) },
-                    { "language", I18n::Tr(QuickStashGame::GameLanguageLabelKey(static_cast<int>(c.poe.language))) } })
+                  { { "state", c.ui.poe.field == QuickStashGame::SearchField::Typed   ? I18n::Tr("diag_found")
+                               : c.ui.poe.field == QuickStashGame::SearchField::Empty ? I18n::Tr("diag_empty")
+                                                                                      : I18n::Tr("diag_not_found") },
+                    { "text", c.ui.poe.filter },
+                    { "encoding", EncodingClass(c.ui.poe.filter) },
+                    { "language", I18n::Tr(QuickStashGame::GameLanguageLabelKey(static_cast<int>(c.ui.poe.language))) } })
             .c_str());
 
     const float tableH = ImGui::GetTextLineHeightWithSpacing() * 12.0f;
@@ -443,8 +352,8 @@ void DrawDiagnosticsCard(const PluginSDK::Context* ctx, DiagnosticsState& state,
         }
         if (ImGui::BeginTabItem(I18n::TrId("diag_tab_ui"))) {
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextUnformatted(I18n::TrF("diag_ui_counts", { { "visited", Num(c.uiVisited) },
-                                                                 { "texts", Num(static_cast<long long>(c.uiTexts.size())) } })
+            ImGui::TextUnformatted(I18n::TrF("diag_ui_counts", { { "visited", Num(c.ui.poe.nodesVisited) },
+                                                                 { "texts", Num(static_cast<long long>(c.ui.textCount)) } })
                                        .c_str());
             ImGui::PopStyleColor();
             if (ImGui::BeginTable("##qsDiagUiTable", 2, flags, ImVec2(0.0f, tableH))) {
@@ -453,7 +362,7 @@ void DrawDiagnosticsCard(const PluginSDK::Context* ctx, DiagnosticsState& state,
                 ImGui::TableSetupColumn(I18n::TrId("diag_col_text"), ImGuiTableColumnFlags_WidthFixed,
                                         ImGui::GetFontSize() * 24.0f);
                 ImGui::TableHeadersRow();
-                for (const auto& t : c.uiTexts) {
+                for (const auto& t : c.ui.texts) {
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn(); ImGui::Text("%.0f, %.0f", t.x, t.y);
                     ImGui::TableNextColumn(); ImGui::TextUnformatted(t.text.c_str());

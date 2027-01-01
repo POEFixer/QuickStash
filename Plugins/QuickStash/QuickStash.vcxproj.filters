@@ -125,6 +125,9 @@
     <ClInclude Include="src\ui\Overlay.h">
       <Filter>src\ui</Filter>
     </ClInclude>
+    <ClInclude Include="src\ui\SearchReport.h">
+      <Filter>src\ui</Filter>
+    </ClInclude>
     <ClInclude Include="src\ui\SettingsUi.h">
       <Filter>src\ui</Filter>
     </ClInclude>

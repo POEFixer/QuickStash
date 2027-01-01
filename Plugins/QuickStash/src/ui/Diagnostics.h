@@ -63,9 +63,7 @@ struct DiagCapture {
     int gameElements = 0;             // on-screen items of the tab with a game element
     int gameItemsOnScreen = 0;
     std::string takeSource;           // whose search the last reading followed, and why (English)
-    QuickStashGame::PoeHighlight poe;
-    std::vector<QuickStashGame::UiText> uiTexts;
-    int uiVisited = 0;
+    QuickStashGame::UiCapture ui;     // the search field and the UI texts
     std::string report;
 };
 

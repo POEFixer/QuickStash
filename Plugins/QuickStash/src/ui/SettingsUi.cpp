@@ -112,7 +112,9 @@ void DrawSectionHowTo(const QuickStashGame::ScanSnapshot* live, bool transferRun
                 if (live->takePending) line += std::string(" ") + I18n::Tr("howto_still_reading");
                 ImGui::TextUnformatted(line.c_str());
             } else {
-                ImGui::TextUnformatted(I18n::Tr("howto_search_unreadable"));
+                ImGui::TextUnformatted(live->searchField == QuickStashGame::SearchField::Empty
+                                           ? I18n::Tr("howto_search_empty")
+                                           : I18n::Tr("howto_search_unreadable"));
             }
         }
     }

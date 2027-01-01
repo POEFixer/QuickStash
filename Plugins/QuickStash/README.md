@@ -28,8 +28,8 @@ With a vendor open, Ctrl+click sells; with a trade window open, it offers the it
 ### TAKE (stash to backpack)
 
 1. Open your inventory and a stash tab.
-2. Type in the game's **Highlight Items** box under the stash. An empty box
-   means "the whole tab".
+2. Type in the game's **Highlight Items** box under the stash. While the box is
+   empty, TAKE stays hidden.
 3. The matching items are outlined and **TAKE (N)** appears above the box. For
    stacked items the total amount is shown too (for example `TAKE (3) x30`). On
    the guild stash the button reads **TAKE G(N)**.
@@ -84,7 +84,8 @@ Turn off POEFixer's own auto-stash while you use this plugin: both use Ctrl+clic
 ## Settings
 
 **How it works** shows short instructions and what the plugin sees right now
-(inventory open, storage tab open, what TAKE would grab).
+(inventory open, storage tab open, what TAKE would grab, or that the search box is
+empty or not readable).
 
 **Transfer**
 - *Exclusion map*: click or drag across the 12x5 map of your backpack. Red cells
@@ -123,7 +124,9 @@ the cursor (slow PC, high latency); lower them for faster runs.
 **Diagnostics** (collapsed): for bug reports. *Capture* reads the inventories,
 the open tab's items with their searchable text and the visible game UI texts
 once; *Copy text report* copies a report and saves it as
-`config/text-report.txt` in the plugin folder. The card mixes languages on
+`config/text-report.txt` in the plugin folder. The report also says whether the
+search box was found, which texts lie at its height and which of them is the
+search, so it shows why TAKE is hidden. The card mixes languages on
 purpose: its labels follow the program language, the texts it captured are the
 game's, and the copied report is in English.
 
@@ -133,9 +136,10 @@ earlier Quick Stash versions are read and kept.
 ## Known limits
 
 - TAKE finds the search box by its label: the game's own wording in the game
-  language POEFixer knows, or one of the built-in spellings. It can only find it
-  when its text is readable; with several different texts on the box's row it
-  stays hidden rather than guess.
+  language POEFixer knows, or one of the built-in spellings. Only the text in the box itself is the
+  search: no other text on the screen counts, wherever it stands. When the text
+  in the box cannot be read, TAKE stays hidden rather than guess. To the plugin
+  such a box can look empty.
 - Localized mod wording depends on the game text the host has for that
   language; English mod text is always included.
 - Reading the game's own result depends on where this game version keeps it; a

@@ -237,6 +237,7 @@ enum class ModKind : int32_t {
     Crucible  = PSDK_MOD_KIND_CRUCIBLE,
 };
 
+// Historical names: see PsdkStatSource (PluginAbi.h) for what each list really holds.
 enum class StatSource : int32_t {
     Items = PSDK_STAT_SOURCE_ITEMS,
     Buffs = PSDK_STAT_SOURCE_BUFFS,
@@ -2189,10 +2190,11 @@ public:
     }
 
     struct StatEntry {
-        int        Key = 0;
-        int        Value = 0;
+        int        Key = 0;        // Stats.dat row + 1
+        int        Value = 0;      // the finished total
         StatSource Source = StatSource::Items;
     };
+    // A player's stats are only those the weapon set in hand changes: a missing one is not known (PsdkStatSource).
     std::vector<StatEntry> EnumerateStats(uintptr_t statsAddr) const {
         std::vector<StatEntry> out;
         if (!m_abi || !m_abi->enumerate_stats) return out;
